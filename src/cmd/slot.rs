@@ -22,9 +22,9 @@
 //! cores rather than each taking them all.
 
 use std::ffi::OsString;
-use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
+use switchboard_sys::process::{CommandExt, ExitStatusExt};
 
 use crate::paths;
 use crate::slots::{self, Kind};
@@ -42,16 +42,31 @@ pub fn bin_dir() -> PathBuf {
 /// isn't one already. The server makes them as it starts.
 pub fn link_stand_ins() -> std::io::Result<()> {
     let exe = crate::util::exe()?;
-    let exe = std::fs::canonicalize(&exe).unwrap_or(exe);
+    let exe = switchboard_sys::canonicalize(&exe).unwrap_or(exe);
     let bin = bin_dir();
     std::fs::create_dir_all(&bin)?;
     for name in STAND_INS {
-        let link = bin.join(name);
-        if std::fs::read_link(&link).is_ok_and(|to| to == exe) {
-            continue;
+        #[cfg(unix)]
+        {
+            let link = bin.join(name);
+            if std::fs::read_link(&link).is_ok_and(|to| to == exe) {
+                continue;
+            }
+            let _ = std::fs::remove_file(&link);
+            switchboard_sys::fs::symlink(&exe, &link)?;
         }
-        let _ = std::fs::remove_file(&link);
-        std::os::unix::fs::symlink(&exe, &link)?;
+        // A program is found by its ending here, and a link made this way
+        // needs no right of its own, as a symbolic one does.
+        #[cfg(windows)]
+        {
+            let link = bin.join(format!("{name}.exe"));
+            let same = |a: &Path, b: &Path| matches!((switchboard_sys::file_id(a), switchboard_sys::file_id(b)), (Ok(a), Ok(b)) if a == b);
+            if same(&link, &exe) {
+                continue;
+            }
+            let _ = std::fs::remove_file(&link);
+            std::fs::hard_link(&exe, &link).or_else(|_| std::fs::copy(&exe, &link).map(drop))?;
+        }
     }
     Ok(())
 }
@@ -59,15 +74,8 @@ pub fn link_stand_ins() -> std::io::Result<()> {
 /// A PATH with `bin_dir` first, and nowhere else.
 pub fn path_with_stand_ins(path: &str) -> String {
     let bin = bin_dir();
-    let bin = bin.to_string_lossy();
-    let rest: Vec<&str> = path
-        .split(':')
-        .filter(|p| !p.is_empty() && *p != bin)
-        .collect();
-    std::iter::once(bin.as_ref())
-        .chain(rest)
-        .collect::<Vec<_>>()
-        .join(":")
+    let rest = std::env::split_paths(path).filter(|p| !p.as_os_str().is_empty() && *p != bin);
+    joined(std::iter::once(bin.clone()).chain(rest))
 }
 
 /// How a stand-in runs a command.
@@ -212,6 +220,15 @@ pub fn heavy(program: &str, args: &[String]) -> Plan {
     }
 }
 
+/// Folders as a PATH, one the platform can't hold in it (its separator in
+/// its name) left out.
+fn joined(dirs: impl Iterator<Item = PathBuf>) -> String {
+    let dirs = dirs.filter(|d| std::env::join_paths([d]).is_ok());
+    std::env::join_paths(dirs)
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
 /// The real `program`: the first on `path` that isn't this binary (or a
 /// link to it) and isn't in `bin_dir`, else, for `cargo`, the first in
 /// `rustup_dirs` (`platform::rustup_dirs`), since Homebrew's rustup leaves
@@ -223,22 +240,17 @@ pub fn real_program(
     rustup_dirs: &[PathBuf],
 ) -> Option<PathBuf> {
     let bin = bin_dir();
-    let on_path = path
-        .split(':')
-        .filter(|dir| !dir.is_empty() && Path::new(dir) != bin)
-        .map(PathBuf::from);
+    let on_path =
+        std::env::split_paths(path).filter(|dir| !dir.as_os_str().is_empty() && *dir != bin);
     let rustups = rustup_dirs.iter().filter(|_| program == "cargo").cloned();
     on_path
         .chain(rustups)
-        .map(|dir| dir.join(program))
+        .flat_map(|dir| switchboard_sys::program_names(&dir, program))
         .find(|candidate| {
-            let Ok(meta) = std::fs::metadata(candidate) else {
-                return false;
-            };
-            let runnable = meta.is_file()
-                && std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o111 != 0;
-            runnable
-                && me.is_none_or(|me| std::fs::canonicalize(candidate).ok().as_deref() != Some(me))
+            switchboard_sys::is_program(candidate)
+                && me.is_none_or(|me| {
+                    switchboard_sys::canonicalize(candidate).ok().as_deref() != Some(me)
+                })
         })
 }
 
@@ -247,15 +259,11 @@ pub fn real_program(
 /// nothing needs adding.
 pub(crate) fn path_reaching(real: &Path, path: &str) -> Option<String> {
     let dir = real.parent()?;
-    if path.split(':').any(|d| Path::new(d) == dir) {
+    if std::env::split_paths(path).any(|d| d == dir) {
         return None;
     }
-    let dir = dir.to_string_lossy();
-    Some(if path.is_empty() {
-        dir.into_owned()
-    } else {
-        format!("{path}:{dir}")
-    })
+    let on_path = std::env::split_paths(path).filter(|d| !d.as_os_str().is_empty());
+    Some(joined(on_path.chain([dir.to_path_buf()])))
 }
 
 /// What a command given one of `cap` slots of `kind` runs with, besides
@@ -424,7 +432,7 @@ pub fn stand_in(name: &str, args: Vec<String>) -> ExitCode {
     let path = std::env::var("PATH").unwrap_or_default();
     let me = crate::util::exe()
         .ok()
-        .and_then(|e| std::fs::canonicalize(e).ok());
+        .and_then(|e| switchboard_sys::canonicalize(e).ok());
     let Some(real) = real_program(name, &path, me.as_deref(), &crate::platform::rustup_dirs())
     else {
         if name == "cargo" {
@@ -603,6 +611,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_real_program_is_the_first_on_the_path_that_isnt_this_binary() {
         let dir = std::env::temp_dir().join(format!("sb-slot-real-{}", std::process::id()));
@@ -614,13 +623,13 @@ mod tests {
         std::fs::write(&me, "").unwrap();
         let script = |p: &Path| {
             std::fs::write(p, "#!/bin/sh\n").unwrap();
-            std::fs::set_permissions(p, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            std::fs::set_permissions(p, switchboard_sys::fs::PermissionsExt::from_mode(0o755))
                 .unwrap();
         };
         script(&me);
-        std::os::unix::fs::symlink(&me, mine.join("cargo")).unwrap();
+        switchboard_sys::fs::symlink(&me, mine.join("cargo")).unwrap();
         script(&other.join("cargo"));
-        let me = std::fs::canonicalize(&me).unwrap();
+        let me = switchboard_sys::canonicalize(&me).unwrap();
         let path = format!("{}:{}", mine.display(), other.display());
         assert_eq!(
             real_program("cargo", &path, Some(&me), &[]),
@@ -629,6 +638,7 @@ mod tests {
         assert_eq!(real_program("npm", &path, Some(&me), &[]), None);
     }
 
+    #[cfg(unix)]
     #[test]
     fn cargo_off_the_path_is_found_in_rustups_folders_and_its_folder_reached() {
         let dir = std::env::temp_dir().join(format!("sb-slot-rustup-{}", std::process::id()));
@@ -643,15 +653,15 @@ mod tests {
         }
         let script = |p: &Path| {
             std::fs::write(p, "#!/bin/sh\n").unwrap();
-            std::fs::set_permissions(p, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            std::fs::set_permissions(p, switchboard_sys::fs::PermissionsExt::from_mode(0o755))
                 .unwrap();
         };
         let me = dir.join("switchboard");
         script(&me);
-        let me = std::fs::canonicalize(&me).unwrap();
+        let me = switchboard_sys::canonicalize(&me).unwrap();
         // The wrapper never finds itself, on the PATH or in rustup's folders.
-        std::os::unix::fs::symlink(&me, path_dir.join("cargo")).unwrap();
-        std::os::unix::fs::symlink(&me, cargo_home.join("cargo")).unwrap();
+        switchboard_sys::fs::symlink(&me, path_dir.join("cargo")).unwrap();
+        switchboard_sys::fs::symlink(&me, cargo_home.join("cargo")).unwrap();
         let path = path_dir.to_string_lossy().into_owned();
         let rustups = [cargo_home.clone(), brew.clone()];
         assert_eq!(real_program("cargo", &path, Some(&me), &rustups), None);
@@ -677,9 +687,10 @@ mod tests {
     #[test]
     fn the_stand_ins_come_first_on_the_path_once() {
         let bin = bin_dir().to_string_lossy().into_owned();
+        let path = |dirs: &[&str]| joined(dirs.iter().map(PathBuf::from));
         assert_eq!(
-            path_with_stand_ins(&format!("/a:{bin}:/b")),
-            format!("{bin}:/a:/b")
+            path_with_stand_ins(&path(&["/a", &bin, "/b"])),
+            path(&[&bin, "/a", "/b"])
         );
     }
 }

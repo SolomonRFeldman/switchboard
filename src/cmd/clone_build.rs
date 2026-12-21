@@ -26,10 +26,9 @@
 //! on one volume, and where the filesystem can't clone (`platform::
 //! clone_tree`); it never falls back to a plain copy.
 
-use std::os::unix::fs::MetadataExt;
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
+use switchboard_sys::RealPath as _;
 
 use crate::{platform, settings, trust, worktree};
 
@@ -102,14 +101,19 @@ fn plan(worktree: &Path) -> Option<(PathBuf, PathBuf)> {
     let git_dir = main.join(".git");
     let to = worktree.join("target");
     let same = |a: &Path, b: &Path| {
-        let (Ok(a), Ok(b)) = (a.canonicalize(), b.canonicalize()) else {
+        let (Ok(a), Ok(b)) = (a.real_path(), b.real_path()) else {
             return false;
         };
         a == b
     };
     let from_meta = std::fs::symlink_metadata(&from).ok()?;
-    let on_one_volume = std::fs::metadata(worktree).ok()?.dev() == from_meta.dev()
-        && std::fs::metadata(&git_dir).ok()?.dev() == from_meta.dev();
+    let volume = |path: &Path| {
+        switchboard_sys::file_id(path)
+            .ok()
+            .map(|(volume, _)| volume)
+    };
+    let from_volume = volume(&from)?;
+    let on_one_volume = volume(worktree)? == from_volume && volume(&git_dir)? == from_volume;
     // A linked worktree's .git is a file naming its folder in the main
     // clone's, never a subfolder of a checkout.
     let linked = std::fs::symlink_metadata(worktree.join(".git")).is_ok_and(|m| m.is_file());
@@ -349,7 +353,7 @@ pub fn main(args: Vec<String>) -> ExitCode {
     };
     // Whole and real, so the cargo configs of the folders above it are
     // found as cargo finds them.
-    let Ok(worktree) = std::fs::canonicalize(worktree.as_str()) else {
+    let Ok(worktree) = switchboard_sys::canonicalize(worktree.as_str()) else {
         return ExitCode::FAILURE;
     };
     let worktree = worktree.as_path();
@@ -364,17 +368,7 @@ pub fn main(args: Vec<String>) -> ExitCode {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        // SAFETY: setsid is async-signal-safe, so it may run between fork
-        // and exec; it fails only for a process group leader, which a child
-        // just forked is not.
-        unsafe {
-            command.pre_exec(|| {
-                if libc::setsid() == -1 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                Ok(())
-            });
-        }
+        switchboard_sys::process::detach(&mut command);
         return match command.spawn() {
             Ok(_) => ExitCode::SUCCESS,
             Err(_) => ExitCode::FAILURE,
@@ -538,7 +532,7 @@ mod tests {
     fn a_build_folder_holding_a_link_is_never_cloned() {
         let (_tmp, main, wt) = repo("7");
         let target = cargo_target(&main);
-        std::os::unix::fs::symlink(main.join("elsewhere"), target.join("debug")).unwrap();
+        switchboard_sys::fs::symlink(main.join("elsewhere"), target.join("debug")).unwrap();
         let (from, scratch) = plan(&wt).unwrap();
         assert!(!clone_into(&from, &scratch, &wt, || true));
         assert!(!wt.join("target").exists());

@@ -29,6 +29,7 @@ use std::path::Path;
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
+use switchboard_sys::RealPath as _;
 
 use anyhow::{Result, anyhow};
 use regex::Regex;
@@ -946,8 +947,8 @@ pub fn pr_number_from_dir_of(home: &Path, dir: &Path) -> Option<u64> {
         None => {
             let folder = dir.parent()?.parent()?;
             let review = crate::trust::review_dir_in(home);
-            let in_review = digits(name)
-                && (folder == review || review.canonicalize().is_ok_and(|r| folder == r));
+            let in_review =
+                digits(name) && (folder == review || review.real_path().is_ok_and(|r| folder == r));
             if !in_review {
                 return None;
             }

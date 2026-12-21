@@ -480,7 +480,7 @@ pub fn set_option_as_alt(app: super::TerminalApp) -> Result<()> {
 
 pub fn clone_tree(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
     use std::ffi::CString;
-    use std::os::unix::ffi::OsStrExt;
+    use switchboard_sys::ffi::OsStrExt;
     let c =
         |p: &std::path::Path| CString::new(p.as_os_str().as_bytes()).map_err(std::io::Error::other);
     // sys/clonefile.h: a link at `from` is cloned as the link, and each

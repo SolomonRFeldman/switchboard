@@ -138,21 +138,9 @@ pub fn stop_all() {
     for slot in &RUNNING {
         let pid = slot.swap(0, Ordering::SeqCst);
         if pid > 0 {
-            // SAFETY: a signal to a group a Chrome this process started leads.
-            unsafe {
-                libc::kill(-pid, libc::SIGKILL);
-            }
+            // The group a Chrome this process started leads.
+            switchboard_sys::process::kill_group(pid.into());
         }
-    }
-}
-
-extern "C" fn on_hangup(signal: libc::c_int) {
-    stop_all();
-    // SAFETY: the signal's own action put back and the signal sent again,
-    // so the process ends as it would have; both are async-signal-safe.
-    unsafe {
-        libc::signal(signal, libc::SIG_DFL);
-        libc::raise(signal);
     }
 }
 
@@ -161,12 +149,10 @@ extern "C" fn on_hangup(signal: libc::c_int) {
 /// the process ends as the signal says; Chrome runs in a group of its own,
 /// which the hangup doesn't reach.
 pub fn stop_on_hangup() {
-    for signal in [libc::SIGHUP, libc::SIGTERM] {
-        // SAFETY: a handler that only reads atomics and sends signals.
-        unsafe {
-            libc::signal(signal, on_hangup as *const () as libc::sighandler_t);
-        }
-    }
+    switchboard_sys::process::on_end(false, |signal| {
+        stop_all();
+        switchboard_sys::process::end_as(signal);
+    });
 }
 
 /// Why a diagram stays its text with no Chrome to draw it.
@@ -204,14 +190,11 @@ pub fn chrome_in(path: Option<&OsStr>, apps: &[PathBuf]) -> Option<PathBuf> {
     let dirs: Vec<PathBuf> = path
         .map(|p| std::env::split_paths(p).collect())
         .unwrap_or_default();
-    NAMES
-        .iter()
-        .find_map(|name| dirs.iter().map(|d| d.join(name)).find(|f| is_program(f)))
-}
-
-fn is_program(file: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::metadata(file).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    NAMES.iter().find_map(|name| {
+        dirs.iter()
+            .map(|d| d.join(name))
+            .find(|f| switchboard_sys::is_program(f))
+    })
 }
 
 /// Chrome on this computer for the views, if any; none in `switchboard
@@ -464,7 +447,7 @@ impl Renderer {
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
         {
-            use std::os::unix::process::CommandExt;
+            use switchboard_sys::process::CommandExt;
             // A group of its own, so its helpers go with it if it hangs.
             cmd.process_group(0);
         }
@@ -490,11 +473,7 @@ impl Renderer {
                     std::thread::sleep(Duration::from_millis(50));
                 }
                 _ => {
-                    // SAFETY: a signal to the group Chrome leads, which this
-                    // started.
-                    unsafe {
-                        libc::kill(-pid, libc::SIGKILL);
-                    }
+                    switchboard_sys::process::kill_group(pid.into());
                     let _ = child.wait();
                     untrack(pid);
                     return Err("Chrome took too long to draw the page.".into());
@@ -806,6 +785,7 @@ mod tests {
         assert!(SWITCHES.contains(&"--password-store=basic"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn with_no_chrome_there_is_none_to_draw_with() {
         let dir = std::env::temp_dir().join(format!("sb-no-chrome-{}", std::process::id()));
@@ -822,7 +802,7 @@ mod tests {
             None,
             "not a program until it can run"
         );
-        use std::os::unix::fs::PermissionsExt;
+        use switchboard_sys::fs::PermissionsExt;
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert_eq!(chrome_in(Some(dir.as_os_str()), &[]), Some(fake));
         assert!(NEEDS_CHROME.contains("needs Google Chrome or Chromium"));
@@ -831,7 +811,7 @@ mod tests {
 
     #[test]
     fn a_chrome_tracked_is_stopped_with_its_group() {
-        use std::os::unix::process::CommandExt;
+        use switchboard_sys::process::CommandExt;
         let mut child = Command::new("sleep")
             .arg("30")
             .process_group(0)

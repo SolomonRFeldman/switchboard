@@ -46,6 +46,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
+use switchboard_sys::RealPath as _;
 
 use serde_json::{Value, json};
 
@@ -311,7 +312,7 @@ pub(crate) fn new_entry(path: &str) -> Value {
 /// it at once, but needs git 2.31, so the relative answer is resolved here.
 pub fn common_dir(cwd: &Path) -> Option<PathBuf> {
     let common = worktree::git(cwd, &["rev-parse", "--git-common-dir"]).ok()?;
-    cwd.join(common).canonicalize().ok()
+    cwd.join(common).real_path().ok()
 }
 
 #[cfg(test)]

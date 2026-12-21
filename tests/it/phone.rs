@@ -9,10 +9,11 @@
 //! terminal's echo then shows what was pressed (`LISTEN`).
 
 use crate::common;
+use switchboard_sys::RealPath as _;
 
 use std::io::Write;
-use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
+use switchboard_sys::net::UnixStream;
 
 use common::TestServer;
 use serde_json::{Value, json};
@@ -445,7 +446,11 @@ fn a_tab_on_the_trust_dialog_waits_on_you_and_is_answered_from_the_phone() {
         format!("#!/bin/sh\n{CLEAR}\n{dialog}\nread -r l\n{CLEAR}\nwhile read -r l; do {CLEAR}; {dialog}; done\n"),
     )
     .unwrap();
-    std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    std::fs::set_permissions(
+        &script,
+        switchboard_sys::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
     let mut stream = watch(&server);
     server.ok(&[
         "send-keys",
@@ -611,7 +616,7 @@ fn the_tabs_the_phone_reads_carry_their_repository_branch_and_waiting_state() {
     let seen = next_line(&mut stream, |v| v["tabs"][0]["branch"] == "phone-search");
     let tab = &seen["tabs"][0];
     assert_eq!(tab["pane"], pane);
-    let home_name = server.home.canonicalize().unwrap();
+    let home_name = server.home.real_path().unwrap();
     let home_name = home_name.file_name().unwrap().to_string_lossy();
     assert_eq!(tab["repo"], *home_name, "{seen}");
     assert_eq!(tab["needs"], false, "{seen}");
@@ -2132,7 +2137,7 @@ fn stand_in_app(server: &TestServer, marked: bool, build: &str) -> (String, i64)
 
 /// The build `phone run` would name for the server's binary.
 fn build_of(bin: &std::path::Path) -> String {
-    let bin = bin.canonicalize().unwrap();
+    let bin = bin.real_path().unwrap();
     let modified = std::fs::metadata(&bin)
         .unwrap()
         .modified()
@@ -5203,7 +5208,7 @@ fn the_autopilot_view_carries_its_run_and_pauses_and_resumes_from_the_phone() {
         "-m",
         "start",
     ]);
-    let repo = repo.canonicalize().unwrap();
+    let repo = repo.real_path().unwrap();
     std::fs::write(
         server.home.join(".config/switchboard/repos.json"),
         json!({ repo.join(".git").to_str().unwrap(): { "lands": "auto-merge", "tickets": "notes" } })

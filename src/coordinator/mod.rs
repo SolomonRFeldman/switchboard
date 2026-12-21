@@ -303,18 +303,16 @@ pub fn model_of(value: &str, fallback: &str) -> String {
     }
 }
 
+/// Claude by its name, with the arguments given.
+const CLAUDE: &str = "claude \"$@\"";
+
 /// The program its pane runs: Claude, through your interactive shell so
 /// your PATH finds it, on `model`, with its permissions in `settings`,
 /// and either the session `resume` names or a
 /// fresh one given its skill. The pane ends with Claude.
 pub fn command(shell: &str, model: &str, settings: &Path, resume: Option<&str>) -> Vec<String> {
     let mut command = vec![
-        shell.to_string(),
-        "-i".into(),
-        "-c".into(),
-        "claude \"$@\"".into(),
-        "claude".into(),
-        "--model".into(),
+        "--model".to_string(),
         model.to_string(),
         "--settings".into(),
         settings.to_string_lossy().into_owned(),
@@ -323,7 +321,11 @@ pub fn command(shell: &str, model: &str, settings: &Path, resume: Option<&str>) 
         Some(id) => command.extend(["--resume".into(), id.to_string()]),
         None => command.push(FIRST_PROMPT.into()),
     }
-    command
+    if cfg!(windows) {
+        return crate::pwsh::only(CLAUDE, &command);
+    }
+    let run = [shell, "-i", "-c", CLAUDE, "claude"];
+    run.into_iter().map(String::from).chain(command).collect()
 }
 
 /// The permissions its session alone gets, beside yours: setting the order
@@ -443,6 +445,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_fresh_session_gets_its_skill_and_a_kept_one_is_resumed() {
         let fresh = command("/bin/zsh", "sonnet", Path::new("/s/settings.json"), None);

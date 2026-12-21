@@ -13,10 +13,10 @@
 use crate::common;
 
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use switchboard_sys::net::UnixListener;
 
 use common::stand_in::Claude;
 use common::{TempDir, TestClient, TestServer};

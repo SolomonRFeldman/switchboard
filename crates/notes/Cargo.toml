@@ -22,6 +22,8 @@ path = "src/lib.rs"
 # with: never `switchboard`, so the compiler holds the boundary. Pure-Rust
 # crates only, as the workspace's root says.
 [dependencies]
+# What it asks of the system by Unix's names, on Windows too (crates/sys).
+switchboard-sys = { path = "../sys" }
 switchboard-plugin-api = { path = "../plugin-api" }
 switchboard-ui = { path = "../ui" }
 # Vim's keys, shared with the code viewer and the views.

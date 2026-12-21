@@ -9,6 +9,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use switchboard_sys::RealPath as _;
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -81,7 +82,7 @@ pub fn main(args: Vec<String>) -> ExitCode {
     };
     let dirs = super::Dirs::here();
     let note = dirs.notes.join(given);
-    let inside = match (note.canonicalize(), dirs.notes.canonicalize()) {
+    let inside = match (note.real_path(), dirs.notes.real_path()) {
         (Ok(note), Ok(notes)) => note.starts_with(&notes) && note.is_file(),
         _ => false,
     };
@@ -94,8 +95,8 @@ pub fn main(args: Vec<String>) -> ExitCode {
     } else {
         "a routine".to_string()
     };
-    let notes = dirs.notes.canonicalize().unwrap_or(dirs.notes.clone());
-    let note = note.canonicalize().unwrap_or(note);
+    let notes = dirs.notes.real_path().unwrap_or(dirs.notes.clone());
+    let note = note.real_path().unwrap_or(note);
     note_written(&dirs.state, &notes, &note, &source);
     ExitCode::SUCCESS
 }

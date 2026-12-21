@@ -174,9 +174,7 @@ pub fn picture_kind(content_type: &str) -> Option<&'static str> {
 
 /// A file's time set to now, which `prune` takes as when it was last used.
 fn touch(path: &Path) {
-    if let Ok(file) = fs::File::open(path) {
-        let _ = file.set_modified(SystemTime::now());
-    }
+    let _ = switchboard_sys::fs::set_modified(path, SystemTime::now());
 }
 
 /// A copy's name: the key and a kind's extension.
@@ -464,8 +462,7 @@ mod tests {
     }
 
     fn ago(path: &Path, secs: u64) {
-        let file = fs::File::open(path).unwrap();
-        file.set_modified(SystemTime::now() - Duration::from_secs(secs))
+        switchboard_sys::fs::set_modified(path, SystemTime::now() - Duration::from_secs(secs))
             .unwrap();
     }
 

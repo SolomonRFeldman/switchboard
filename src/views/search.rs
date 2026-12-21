@@ -422,8 +422,20 @@ pub fn encode(text: &str) -> String {
 /// A file as the `file://` link the link view reads, each part of its path
 /// encoded.
 pub fn file_url(path: &Path) -> String {
-    let parts: Vec<String> = path.to_string_lossy().split('/').map(encode).collect();
-    format!("file://{}", parts.join("/"))
+    let path = crate::util::slashed(path);
+    // `C:/a` is `file:///C:/a`, its drive no host.
+    let root = if path.starts_with('/') { "" } else { "/" };
+    let parts: Vec<String> = path
+        .split('/')
+        .map(|p| {
+            if p.ends_with(':') {
+                p.to_string()
+            } else {
+                encode(p)
+            }
+        })
+        .collect();
+    format!("file://{root}{}", parts.join("/"))
 }
 
 fn markdown_files(dir: &Path, out: &mut Vec<PathBuf>) {

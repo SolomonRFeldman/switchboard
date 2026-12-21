@@ -98,6 +98,9 @@ pub const LOCAL: &[&str] = &[
 /// through a link to the file it names, so one pulled in could point a
 /// write at a file that stays on this computer (repos.json, trusted-dirs).
 const NO_LINKS: &str = "core.symlinks=false";
+/// And its files as the repository holds them, line ends included, which
+/// git for Windows would otherwise change as it checks them out.
+const AS_IS: &str = "core.autocrlf=false";
 
 /// How often the folder is looked at for changes.
 const LOOK: Duration = Duration::from_secs(2);
@@ -442,6 +445,7 @@ fn set_up(
         // A clone made another way (your rules' own, before this one
         // served both) checks out no links from here on either.
         let _ = run(unasked(clone, None).args(["config", "core.symlinks", "false"]));
+        let _ = run(unasked(clone, None).args(["config", "core.autocrlf", "false"]));
     }
     if !clone.join(".git").exists() {
         let partial = clone.with_file_name("files.partial");
@@ -450,7 +454,16 @@ fn set_up(
             util::make_dirs(parent).map_err(io)?;
         }
         let cloned = run(unasked(parent_of(clone), helper().as_deref())
-            .args(["clone", "--quiet", "-c", NO_LINKS, "--", &named.repo])
+            .args([
+                "clone",
+                "--quiet",
+                "-c",
+                NO_LINKS,
+                "-c",
+                AS_IS,
+                "--",
+                &named.repo,
+            ])
             .arg(&partial));
         if let Err(why) = cloned {
             let _ = fs::remove_dir_all(&partial);
@@ -957,6 +970,7 @@ mod tests {
         for (key, value) in [
             ("user.name", "Someone"),
             ("user.email", "someone@example.com"),
+            ("core.autocrlf", "false"),
         ] {
             git_in(&clone, &["config", key, value]);
         }
@@ -1070,6 +1084,7 @@ mod tests {
         for (key, value) in [
             ("user.name", "Someone"),
             ("user.email", "someone@example.com"),
+            ("core.autocrlf", "false"),
         ] {
             git_in(&other, &["config", key, value]);
         }
@@ -1107,7 +1122,7 @@ mod tests {
     fn a_link_in_the_repository_is_checked_out_as_a_file_never_a_link() {
         let (remote, first) = remote_and_clone("links");
         fs::create_dir_all(first.join("switchboard")).unwrap();
-        std::os::unix::fs::symlink(
+        switchboard_sys::fs::symlink(
             "../../elsewhere.json",
             first.join("switchboard/browser.json"),
         )
@@ -1125,7 +1140,7 @@ mod tests {
         let pulled = fs::symlink_metadata(clone.join("switchboard/browser.json")).unwrap();
         assert!(pulled.is_file() && !pulled.file_type().is_symlink());
         // One pulled in later is a file too.
-        std::os::unix::fs::symlink("../../other.json", first.join("switchboard/keys.json"))
+        switchboard_sys::fs::symlink("../../other.json", first.join("switchboard/keys.json"))
             .unwrap();
         git_in(&first, &["add", "-A"]);
         git_in(&first, &["commit", "--quiet", "-m", "another link"]);

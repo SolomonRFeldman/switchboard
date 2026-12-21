@@ -16,6 +16,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use switchboard_sys::RealPath as _;
 
 /// A directory's place in a git repository.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -66,7 +67,7 @@ impl GitPlace {
 /// Where `dir` sits in git, or `None` outside any repository.
 pub fn locate(dir: &Path) -> Option<GitPlace> {
     let git_dir = find_git_dir(dir)?;
-    let git_dir = git_dir.canonicalize().ok()?;
+    let git_dir = git_dir.real_path().ok()?;
     let common_dir = match fs::read_to_string(git_dir.join("commondir")) {
         Ok(text) => {
             let named = PathBuf::from(text.trim());
@@ -75,7 +76,7 @@ pub fn locate(dir: &Path) -> Option<GitPlace> {
             } else {
                 git_dir.join(named)
             };
-            common.canonicalize().unwrap_or(common)
+            common.real_path().unwrap_or(common)
         }
         Err(_) => git_dir.clone(),
     };
@@ -327,7 +328,7 @@ pub(crate) mod tests {
             ));
             let _ = fs::remove_dir_all(&dir);
             fs::create_dir_all(&dir).unwrap();
-            Scratch(dir.canonicalize().unwrap())
+            Scratch(dir.real_path().unwrap())
         }
     }
 

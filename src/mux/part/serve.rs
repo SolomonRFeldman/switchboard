@@ -32,6 +32,7 @@ impl Server {
     }
 
     /// Each part's share of the handover.
+    #[cfg_attr(windows, allow(dead_code))]
     pub(crate) fn parts_hand_over(&self, handover: &mut Handover) {
         for id in self.parts.ids() {
             if let Some(part) = self.parts.get_dyn(id) {
@@ -58,6 +59,7 @@ impl Server {
     }
 
     /// Just before the exec of the build the server restarts on.
+    #[cfg_attr(windows, allow(dead_code))]
     pub(crate) fn parts_before_exec(&mut self) {
         for id in self.parts.ids() {
             if let Some(part) = self.parts.get_dyn_mut(id) {
@@ -67,6 +69,7 @@ impl Server {
     }
 
     /// Each part's share of the handover taken up.
+    #[cfg_attr(windows, allow(dead_code))]
     pub(crate) fn parts_take_up(&mut self, handover: &Handover) {
         for id in self.parts.ids() {
             if let Some(mut part) = self.parts.take(id) {

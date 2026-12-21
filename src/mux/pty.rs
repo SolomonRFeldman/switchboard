@@ -372,6 +372,25 @@ impl Shared {
 }
 
 impl Pty {
+    /// `start` for a program `open` has just started, which is hung up if
+    /// this fails.
+    pub fn spawned(
+        master: OwnedFd,
+        pid: Option<u32>,
+        id: PaneId,
+        generation: u64,
+        events: UnboundedSender<PaneEvent>,
+    ) -> io::Result<Pty> {
+        let started = Pty::start(master, pid, Vec::new(), false, id, generation, events);
+        if started.is_err()
+            && let Some(pid) = pid.and_then(|p| libc::pid_t::try_from(p).ok())
+        {
+            // SAFETY: a signal to the child just started, not yet reaped.
+            unsafe { libc::kill(pid, libc::SIGHUP) };
+        }
+        started
+    }
+
     /// Takes up a terminal: `master` (made non-blocking and closed on exec
     /// here), the program on it (`pid`), and what waits to be written to it;
     /// `hung_up` when the program had already closed it, so it is only

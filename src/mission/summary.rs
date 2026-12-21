@@ -284,6 +284,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
     #[test]
     fn haiku_is_asked_with_the_turn_and_its_answer_is_one_line() {
         let dir = temp("ask");
@@ -297,7 +298,7 @@ mod tests {
             ),
         )
         .unwrap();
-        use std::os::unix::fs::PermissionsExt;
+        use switchboard_sys::fs::PermissionsExt;
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
         let answer = util::block_on(ask(&program, &dir, "fix the test", "Fixed it: a race."));
         assert_eq!(answer.as_deref(), Some("Fixed the flaky test."));

@@ -337,11 +337,8 @@ const SHOWN: usize = 15;
 /// (tests/common's `patience`), so a busy computer makes the tour slower
 /// rather than failed.
 pub(crate) fn patience() -> u32 {
-    let mut load = [0f64; 3];
-    // SAFETY: getloadavg writes at most the 3 samples asked for.
-    let read = unsafe { libc::getloadavg(load.as_mut_ptr(), 3) };
     let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
-    patience_from(if read > 0 { load[0] } else { 0.0 }, cores)
+    patience_from(switchboard_sys::load(), cores)
 }
 
 fn patience_from(load: f64, cores: usize) -> u32 {

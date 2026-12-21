@@ -16,6 +16,12 @@ fn main() -> ExitCode {
     let called = Path::new(&argv0)
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
+        // On Windows a program's file is `switchboard.exe`.
+        .map(|n| {
+            n.strip_suffix(std::env::consts::EXE_SUFFIX)
+                .unwrap_or(&n)
+                .to_string()
+        })
         .unwrap_or_default();
     let rest: Vec<String> = args.collect();
     // A link named after a command runs it; any other name is switchboard.
@@ -37,10 +43,7 @@ fn main() -> ExitCode {
         command,
         None | Some("server" | "hook" | "phone" | "browse-view" | "-s")
     ) {
-        // SAFETY: setting a signal's disposition back to its default.
-        unsafe {
-            libc::signal(libc::SIGPIPE, libc::SIG_DFL);
-        }
+        switchboard_sys::process::end_with_the_pipe();
     }
     // This computer's settings carried into its own file before anything
     // reads them, in every process of a build installed before the server

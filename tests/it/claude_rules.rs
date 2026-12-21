@@ -59,7 +59,7 @@ fn files_under(dir: &Path, out: &mut Vec<String>) {
                 files_under(&path, out);
             }
         } else if let Ok(rel) = path.strip_prefix(ROOT) {
-            out.push(rel.to_string_lossy().into_owned());
+            out.push(switchboard::util::slashed(rel));
         }
     }
 }

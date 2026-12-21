@@ -1,4 +1,4 @@
-//! What differs between macOS and Linux, behind one set of functions, so the
+//! What differs between macOS, Linux and Windows, behind one set of functions, so the
 //! rest never asks which it runs on. macOS answers through the commands it
 //! ships with (`security`, `pbcopy`, `osascript`, `ioreg`, `caffeinate`,
 //! `lsappinfo`, `open`, and `sandbox-exec` for a sealed try, whose rules
@@ -21,12 +21,17 @@ mod macos;
 #[cfg(target_os = "macos")]
 use macos as os;
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
-compile_error!("Switchboard runs on macOS and Linux");
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+use windows as os;
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+compile_error!("Switchboard runs on macOS, Linux and Windows");
 
 pub mod sandbox;
 
-/// "macOS" or "Linux", for words shown to the person.
+/// "macOS", "Linux" or "Windows", for words shown to the person.
 pub const NAME: &str = os::NAME;
 
 /// What a menu calls showing a file in the desktop's file manager
@@ -53,11 +58,14 @@ pub fn secret_for(service: &str, account: &str) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
+/// The variable that names your account.
+pub const USER_VAR: &str = if cfg!(windows) { "USERNAME" } else { "USER" };
+
 /// A secret stored for this user's account, else stored for the service
 /// alone (the Keychain's generic password the Node relay read with
 /// `security find-generic-password -a $USER -s <service>`).
 pub fn users_secret(service: &str) -> Option<String> {
-    let user = std::env::var("USER").unwrap_or_default();
+    let user = std::env::var(USER_VAR).unwrap_or_default();
     secret_for(service, &user).or_else(|| secret(service))
 }
 
@@ -283,6 +291,7 @@ pub fn sandboxed(
 /// on its terminal with `select` there and `poll` can't wait on one, so a
 /// pane's descriptor past it would hang its program's output; none on Linux,
 /// whose `poll` can.
+#[cfg(unix)]
 pub fn open_files_cap() -> Option<libc::rlim_t> {
     os::open_files_cap()
 }
@@ -366,6 +375,13 @@ pub fn tailscale_whois(ip: &str) -> Result<serde_json::Value> {
 /// The computer's host name without its domain ("studio" for
 /// "studio.local"), or "" when the system names none. `gethostname` is
 /// POSIX, so both systems answer it the same way.
+#[cfg(windows)]
+pub fn host_name() -> String {
+    os::host_name()
+}
+
+/// `host_name` on Unix.
+#[cfg(unix)]
 pub fn host_name() -> String {
     let mut buf = [0u8; 256];
     // SAFETY: the buffer is writable for its whole length, which is passed.

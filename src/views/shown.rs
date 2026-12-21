@@ -409,9 +409,18 @@ pub fn note_links(markdown: &str) -> Vec<Shown> {
 /// The extensions of the images and videos the media picker lists.
 const MEDIA: &str = "png|jpe?g|gif|webp|heic|svg|bmp|tiff?|mp4|mov|webm|mkv|m4v|avi";
 
+/// What a path may start with, as a pattern: the home, this folder or the
+/// root, on Windows a drive too (`C:\`).
+#[cfg(not(windows))]
+const ROOT: &str = r"(?:~|\.{1,2})?/?";
+#[cfg(windows)]
+const ROOT: &str = r"(?:~|\.{1,2}|[a-z]:)?[/\\]?";
+/// What parts a path's folders besides `/`, as a pattern in a set.
+const SLASH: &str = if cfg!(windows) { r"\\" } else { "" };
+
 static MEDIA_PATH: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
-        r"(?i)(?:~|\.{{1,2}})?/?[\w.~@+%/'-]*[\w-]\.(?:{MEDIA})"
+        r"(?i){ROOT}[\w.~@+%/{SLASH}'-]*[\w-]\.(?:{MEDIA})"
     ))
     .expect("a regex")
 });
@@ -419,7 +428,7 @@ static MEDIA_PATH: LazyLock<Regex> = LazyLock::new(|| {
 /// A whole path to an image or a video, as `MEDIA_PATH` finds one.
 static MEDIA_WHOLE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
-        r"(?i)^(?:~|\.{{1,2}})?/?[\w.~@+%/'-]*[\w-]\.(?:{MEDIA})$"
+        r"(?i)^{ROOT}[\w.~@+%/{SLASH}'-]*[\w-]\.(?:{MEDIA})$"
     ))
     .expect("a regex")
 });
@@ -463,7 +472,7 @@ fn wrapped_media(text: &str, full_of: &dyn Fn(&str) -> std::path::PathBuf) -> Ve
         let word = &kept[word_at..];
         let head = word.trim_start_matches(['"', '\'', '`', '(', '[', '{', '<']);
         let head = head.rsplit_once('=').map_or(head, |(_, path)| path);
-        if !head.contains('/') {
+        if !head.contains(std::path::is_separator) {
             continue;
         }
         let mut joined = head.to_string();
@@ -497,7 +506,7 @@ pub fn media_in(text: &str, dir: &Path, home: &Path, links: &[Shown]) -> Vec<Sho
     let full_of = |path: &str| {
         if let Some(rest) = path.strip_prefix("~/") {
             home.join(rest)
-        } else if path.starts_with('/') {
+        } else if Path::new(path).is_absolute() {
             Path::new(path).to_path_buf()
         } else {
             dir.join(path.strip_prefix("./").unwrap_or(path))
@@ -541,9 +550,11 @@ pub fn media_in(text: &str, dir: &Path, home: &Path, links: &[Shown]) -> Vec<Sho
         if out.iter().any(|s| s.url == file) {
             continue;
         }
-        let text = match file.strip_prefix(&format!("{home}/")) {
-            Some(rest) => format!("~/{rest}"),
-            None => file.clone(),
+        let text = match file.strip_prefix(home.as_ref()) {
+            Some(rest) if rest.starts_with(std::path::is_separator) => {
+                format!("~/{}", crate::util::slashed(&rest[1..]))
+            }
+            _ => file.clone(),
         };
         out.push(Shown {
             text: if text == file { String::new() } else { text },
@@ -660,14 +671,16 @@ mod tests {
     #[test]
     fn a_path_a_program_broke_across_lines_is_found_when_its_file_is_there() {
         let root = std::env::temp_dir().join(format!("sb-wrapped-{}", std::process::id()));
-        let session = root.join("scratchpad/6152");
+        let session = root.join("scratchpad").join("6152");
         std::fs::create_dir_all(session.join("walkthrough")).unwrap();
         let video = session.join("walkthrough/Force-the-variants.mp4");
         std::fs::write(&video, b"x").unwrap();
+        // As the text gives it, its folder and what follows joined by a `/`.
+        let video = format!("{}/walkthrough/Force-the-variants.mp4", session.display());
         let first = format!("  │ The video is at {}/", session.display());
         let text = format!("{first}\n    walkthrough/Force-the-variants.mp4.\n  Keep it?");
         let found = media_in(&text, &root, &root, &[]);
-        assert_eq!(urls(&found), vec![video.to_str().unwrap()]);
+        assert_eq!(urls(&found), vec![video.as_str()]);
         // Over three lines, the middle one holding nothing else.
         let text = format!(
             "at {}/\n  walkthrough/\n  Force-the-variants.mp4 done",
@@ -675,7 +688,7 @@ mod tests {
         );
         assert_eq!(
             urls(&media_in(&text, &root, &root, &[])),
-            vec![video.to_str().unwrap()]
+            vec![video.as_str()]
         );
         // A join that names no file leaves the halves.
         let text = format!("at {}/\n    walkthrough/gone.mp4", session.display());
@@ -683,10 +696,10 @@ mod tests {
         // A space wider than a byte before the last word.
         assert!(media_in("hello\u{a0}world\nmore", &root, &root, &[]).is_empty());
         // A path ending a line before a new sentence stays as it is.
-        let text = format!("saved {}\nThen it plays.mp4", video.display());
+        let text = format!("saved {video}\nThen it plays.mp4");
         assert_eq!(
             urls(&media_in(&text, &root, &root, &[])),
-            vec![video.to_str().unwrap()]
+            vec![video.as_str()]
         );
         let _ = std::fs::remove_dir_all(&root);
     }

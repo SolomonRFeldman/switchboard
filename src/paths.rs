@@ -63,6 +63,7 @@ pub fn plugin_dir() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use switchboard_sys::RealPath as _;
 
     #[test]
     fn tilde_writes_paths_under_the_home_from_tilde() {
@@ -73,7 +74,7 @@ mod tests {
         // A sibling whose name starts with the home's is not under it.
         let sibling = format!("{}-other/x", home.display());
         assert_eq!(tilde(&sibling), sibling);
-        if let Ok(real) = home.canonicalize() {
+        if let Ok(real) = home.real_path() {
             assert_eq!(tilde(real.join("code")), "~/code");
         }
     }

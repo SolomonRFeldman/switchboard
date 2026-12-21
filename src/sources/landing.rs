@@ -26,6 +26,7 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use switchboard_sys::RealPath as _;
 
 use serde_json::Value;
 
@@ -76,9 +77,9 @@ pub fn git_of(dir: &Path) -> Option<(PathBuf, PathBuf)> {
         let Ok(meta) = fs::metadata(&dot_git) else {
             continue;
         };
-        let root = at.canonicalize().ok()?;
+        let root = at.real_path().ok()?;
         if meta.is_dir() {
-            return Some((root, dot_git.canonicalize().ok()?));
+            return Some((root, dot_git.real_path().ok()?));
         }
         let text = fs::read_to_string(&dot_git).ok()?;
         let named = text.lines().find_map(|l| l.strip_prefix("gitdir:"))?.trim();
@@ -89,7 +90,7 @@ pub fn git_of(dir: &Path) -> Option<(PathBuf, PathBuf)> {
             Ok(text) => gitdir.join(text.trim()),
             Err(_) => gitdir,
         };
-        return Some((root, common.canonicalize().ok()?));
+        return Some((root, common.real_path().ok()?));
     }
     None
 }

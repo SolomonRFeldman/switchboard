@@ -8,9 +8,9 @@
 use crate::common;
 
 use std::io::Write;
-use std::os::unix::net::UnixStream;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
+use switchboard_sys::net::UnixStream;
 
 use common::{TestServer, stand_in};
 use serde_json::{Value, json};

@@ -293,7 +293,12 @@ impl Hook {
         let input = payload.get("tool_input").cloned().unwrap_or(Value::Null);
         let field = |key: &str| text(&input, key);
         let first_line = |s: String| s.split('\n').next().unwrap_or("").to_string();
-        let base = |s: String| s.rsplit('/').next().unwrap_or("").to_string();
+        let base = |s: String| {
+            s.rsplit(std::path::is_separator)
+                .next()
+                .unwrap_or("")
+                .to_string()
+        };
         let activity = match tool.as_str() {
             "" => String::new(),
             "Bash" => field("description")

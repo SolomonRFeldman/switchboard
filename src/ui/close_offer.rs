@@ -322,10 +322,9 @@ fn under_worktrees(dir: &std::path::Path) -> bool {
 fn ended(pids: &[u32], wait: Duration) -> bool {
     let deadline = Instant::now() + wait;
     loop {
-        // Signal 0 only asks whether the process is still there.
         let alive = pids
             .iter()
-            .any(|p| unsafe { libc::kill(*p as libc::pid_t, 0) } == 0);
+            .any(|p| switchboard_sys::process::is_alive((*p).into()));
         if !alive {
             return true;
         }

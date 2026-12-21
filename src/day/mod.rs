@@ -183,7 +183,7 @@ async fn ask_claude(prompt: String, opts: AskOpts) -> anyhow::Result<String> {
         std::env::var("PATH").unwrap_or_default(),
         paths::home_join(".local/bin").display()
     );
-    let mut cmd = tokio::process::Command::new("claude");
+    let mut cmd = tokio::process::Command::new(crate::util::program("claude"));
     cmd.args([
         "-p",
         "--model",

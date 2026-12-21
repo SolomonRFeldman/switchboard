@@ -205,11 +205,11 @@
 use std::collections::HashSet;
 use std::fs;
 use std::io::Write;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicI32, Ordering};
+use switchboard_sys::RealPath as _;
 
 use regex::Regex;
 use serde_json::{Map, Value, json};
@@ -1320,7 +1320,7 @@ impl Rules<'_> {
             // The repository's own directory however its path is spelled
             // (another case on a case-insensitive volume, a hard link): what
             // is under it is the base's.
-            if meta.is_dir() && (meta.dev(), meta.ino()) == self.root_id {
+            if meta.is_dir() && switchboard_sys::file_id(&next).ok() == Some(self.root_id) {
                 return if parts.len() > 1 {
                     self.at_base(&joined(&parts[1..]), hops)
                 } else {
@@ -1426,10 +1426,8 @@ impl Rules<'_> {
 }
 
 fn review_rules(root: &Path, merge_base: &str) -> String {
-    let real_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
-    let root_id = fs::metadata(&real_root)
-        .map(|m| (m.dev(), m.ino()))
-        .unwrap_or((0, 0));
+    let real_root = root.real_path().unwrap_or_else(|_| root.to_path_buf());
+    let root_id = switchboard_sys::file_id(&real_root).unwrap_or((0, 0));
     let mut rules = Rules {
         root: root.to_path_buf(),
         real_root,
@@ -1520,7 +1518,7 @@ fn outside_repository_warnings(
     });
     let home = paths::home();
     let cwd = std::env::current_dir().unwrap_or_else(|_| root.to_path_buf());
-    let real_diff = diff_dir.and_then(|d| d.canonicalize().ok());
+    let real_diff = diff_dir.and_then(|d| d.real_path().ok());
     let points_outside = |candidate: &str| {
         // Without the punctuation a sentence puts after a path.
         let bare = candidate.trim_end_matches(['.', ',', ';', ':']);
@@ -1668,7 +1666,7 @@ fn codex_args(
 /// Codex counts as there when it is installed and signed in; `codex login
 /// status` answers both without reaching the model.
 fn codex_available() -> bool {
-    Command::new("codex")
+    Command::new(crate::util::program("codex"))
         .args(["login", "status"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -1692,7 +1690,7 @@ impl TempDir {
             ));
             match fs::DirBuilder::new().create(&dir) {
                 Ok(()) => {
-                    use std::os::unix::fs::PermissionsExt;
+                    use switchboard_sys::fs::PermissionsExt;
                     fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
                     return Ok(TempDir(dir));
                 }
@@ -1722,18 +1720,8 @@ impl Drop for TempDir {
 /// since an ignored signal stays ignored in the reviewer it starts.
 static SIGNALLED: AtomicI32 = AtomicI32::new(0);
 
-extern "C" fn note_signal(signal: libc::c_int) {
-    SIGNALLED.store(signal, Ordering::SeqCst);
-}
-
 fn catch_signals() {
-    for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
-        // SAFETY: the handler only stores to an atomic, which is
-        // async-signal-safe.
-        unsafe {
-            libc::signal(signal, note_signal as *const () as libc::sighandler_t);
-        }
-    }
+    switchboard_sys::process::on_end(true, |signal| SIGNALLED.store(signal, Ordering::SeqCst));
 }
 
 /// The exit for a signal caught, if one was.
@@ -2321,7 +2309,7 @@ fn run(opts: &Opts) -> Reviewed<ExitCode> {
     // never counts as left.
     // A file that exists is followed through its links (a worktree links
     // some of the main clone's files in) to where it really is.
-    let real_root = fs::canonicalize(&root_path).unwrap_or_else(|_| root_path.clone());
+    let real_root = switchboard_sys::canonicalize(&root_path).unwrap_or_else(|_| root_path.clone());
     let inside = |f: &Value| {
         f.get("file").and_then(Value::as_str).is_some_and(|file| {
             let path = Path::new(file);
@@ -2506,7 +2494,7 @@ fn export_tree(commit: &str, into: &Path) -> Reviewed<()> {
     let mut out = std::io::BufReader::new(batch.stdout.take().expect("stdout piped"));
     let written = (|| -> std::io::Result<()> {
         use std::io::{BufRead, Read};
-        use std::os::unix::fs::PermissionsExt;
+        use switchboard_sys::fs::PermissionsExt;
         for (_, path, executable) in &files {
             let mut header = String::new();
             out.read_line(&mut header)?;
@@ -2799,7 +2787,7 @@ fn write_record(path: &Path, line: &str) -> Reviewed<()> {
 /// links are followed: a file that is there by where it resolves, and one
 /// that isn't (a deleted file) only when no link leads to where it would be.
 fn resolves_inside(root: &Path, real_root: &Path, path: &Path) -> bool {
-    if let Ok(real) = fs::canonicalize(root.join(path)) {
+    if let Ok(real) = switchboard_sys::canonicalize(root.join(path)) {
         return real.starts_with(real_root);
     }
     let mut at = root.to_path_buf();
@@ -3381,7 +3369,7 @@ mod tests {
         );
         write("c.txt", b"line 0\nline 1\nline 2\nno newline");
         commits.push(commit("whitespace, and no newline at the end"));
-        use std::os::unix::fs::PermissionsExt;
+        use switchboard_sys::fs::PermissionsExt;
         fs::set_permissions(dir.join("run.sh"), fs::Permissions::from_mode(0o755)).unwrap();
         write("d.txt", lines(0, 3).as_bytes());
         commits.push(commit("a mode changed alone, and a file after it"));

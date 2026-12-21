@@ -601,7 +601,7 @@ pub fn remember(value: &str, query: &str) {
         return;
     }
     {
-        use std::os::unix::fs::PermissionsExt;
+        use switchboard_sys::fs::PermissionsExt;
         let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
     }
     let recent = picked_first(value, read_recent());

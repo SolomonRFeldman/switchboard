@@ -9,8 +9,11 @@
 //! from a thread of its own, so nothing is left reading it once the box is
 //! gone, when the program goes on to start Claude in the same terminal.
 
+#[cfg(unix)]
 use std::fs::{File, OpenOptions};
+#[cfg(unix)]
 use std::io::{Read, Write};
+#[cfg(unix)]
 use std::os::fd::AsRawFd;
 use std::time::Duration;
 
@@ -19,14 +22,24 @@ use ratatui::layout::Rect;
 use switchboard_ui::input::{ESC_TIMEOUT, Input, Parser};
 use switchboard_ui::screen::Screen;
 
+#[cfg(windows)]
+use switchboard_sys::console::{Console, Got, Saved};
+
 use super::{Look, Outcome, Overlay, Picked, Picker, Step};
+
+/// The alternate screen, the mouse and bracketed paste on, the cursor
+/// hidden; and each undone.
+const ENTER: &[u8] = b"\x1b[?1049h\x1b[?25l\x1b[?1000h\x1b[?1002h\x1b[?1006h\x1b[?2004h";
+const LEAVE: &[u8] = b"\x1b[?2004l\x1b[?1006l\x1b[?1002l\x1b[?1000l\x1b[?25h\x1b[?1049l";
 
 /// The terminal set up for a box: raw, on its alternate screen, the mouse
 /// and bracketed paste on, each undone as it is dropped.
+#[cfg(unix)]
 struct Term {
     tty: File,
 }
 
+#[cfg(unix)]
 impl Term {
     fn open() -> Result<Term, String> {
         let tty = OpenOptions::new()
@@ -36,7 +49,7 @@ impl Term {
             .map_err(|_| "this needs a terminal to ask in".to_string())?;
         crossterm::terminal::enable_raw_mode().map_err(|e| e.to_string())?;
         let mut term = Term { tty };
-        term.write(b"\x1b[?1049h\x1b[?25l\x1b[?1000h\x1b[?1002h\x1b[?1006h\x1b[?2004h");
+        term.write(ENTER);
         Ok(term)
     }
 
@@ -71,8 +84,41 @@ impl Term {
 
 impl Drop for Term {
     fn drop(&mut self) {
-        self.write(b"\x1b[?2004l\x1b[?1006l\x1b[?1002l\x1b[?1000l\x1b[?25h\x1b[?1049l");
+        self.write(LEAVE);
+        #[cfg(unix)]
         let _ = crossterm::terminal::disable_raw_mode();
+        #[cfg(windows)]
+        self.console.restore(&self.saved);
+    }
+}
+
+/// The console set up for a box, as `Term` is on Unix.
+#[cfg(windows)]
+struct Term {
+    console: Console,
+    saved: Saved,
+}
+
+#[cfg(windows)]
+impl Term {
+    fn open() -> Result<Term, String> {
+        let console = Console::open().map_err(|_| "this needs a terminal to ask in".to_string())?;
+        let saved = console.raw().map_err(|e| e.to_string())?;
+        let mut term = Term { console, saved };
+        term.write(ENTER);
+        Ok(term)
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        let _ = self.console.write(bytes);
+    }
+
+    /// What the terminal sent within `wait`, empty when nothing came.
+    fn read(&mut self, wait: Duration) -> Option<Vec<u8>> {
+        match self.console.read(Some(wait)).ok()? {
+            Got::Bytes(bytes) => Some(bytes),
+            Got::Resized | Got::Nothing => Some(Vec::new()),
+        }
     }
 }
 

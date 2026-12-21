@@ -4,6 +4,7 @@
 //! it stays.
 
 use crate::common;
+use switchboard_sys::RealPath as _;
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
@@ -86,7 +87,7 @@ fn landed_worktree(server: &TestServer) -> (PathBuf, PathBuf) {
 fn open_and_close(server: &TestServer, tree: &Path) {
     let opened = server.ok(&["new-tab", "-d", "-c", tree.to_str().unwrap()]);
     let tab = opened.split_whitespace().next().unwrap().to_string();
-    let want = tree.canonicalize().unwrap();
+    let want = tree.real_path().unwrap();
     let deadline = common::deadline(Duration::from_secs(10));
     loop {
         let list = server.list();
@@ -97,7 +98,7 @@ fn open_and_close(server: &TestServer, tree: &Path) {
             .any(|t| {
                 t["path"]
                     .as_str()
-                    .and_then(|p| Path::new(p).canonicalize().ok())
+                    .and_then(|p| Path::new(p).real_path().ok())
                     == Some(want.clone())
             });
         if there {
@@ -395,14 +396,14 @@ fn unlanded_worktree(server: &TestServer) -> (PathBuf, PathBuf) {
 /// Opens a tab in `dir`, in front, and asks to close it with the prefix's &.
 fn ask_to_close(server: &TestServer, client: &mut common::TestClient, dir: &Path) {
     server.ok(&["new-tab", "-c", dir.to_str().unwrap()]);
-    let want = dir.canonicalize().unwrap();
+    let want = dir.real_path().unwrap();
     client.wait_for("the new tab in front, in its directory", |_| {
         let list = server.list();
         let tabs = list["sessions"][0]["tabs"].as_array().unwrap().clone();
         tabs.len() == 2
             && tabs[1]["path"]
                 .as_str()
-                .and_then(|p| Path::new(p).canonicalize().ok())
+                .and_then(|p| Path::new(p).real_path().ok())
                 == Some(want.clone())
     });
     client.type_text("\x1bb&");

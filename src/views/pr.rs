@@ -731,7 +731,7 @@ fn content(pr: &Value) -> Content {
 /// directory and branch, each `/` a `%`, as pr-view.sh named it.
 pub fn cache_file(dir: &Path) -> Option<PathBuf> {
     let place = crate::tabs::git::locate(dir)?;
-    let key = format!("{}:{}", place.git_dir.display(), place.branch).replace('/', "%");
+    let key = crate::util::as_file_name(&format!("{}:{}", place.git_dir.display(), place.branch));
     Some(
         paths::cache_dir()
             .join("pr-view")

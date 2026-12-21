@@ -74,7 +74,6 @@
 //! A binary without a main clone (built from a source archive) builds the
 //! checkout it was built in, as it is.
 
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Mutex, OnceLock};
@@ -85,8 +84,7 @@ use crate::paths;
 /// Which file a path names, and as it was then.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Stamp {
-    dev: u64,
-    ino: u64,
+    file: (u64, u64),
     len: u64,
     modified: Option<SystemTime>,
 }
@@ -95,8 +93,7 @@ impl Stamp {
     pub fn of(path: &Path) -> Option<Stamp> {
         let meta = std::fs::metadata(path).ok()?;
         Some(Stamp {
-            dev: meta.dev(),
-            ino: meta.ino(),
+            file: switchboard_sys::file_id(path).ok()?,
             len: meta.len(),
             modified: meta.modified().ok(),
         })
@@ -525,8 +522,8 @@ const ERROR_LINES: usize = 8;
 /// Puts `built` in place of the server's `binary` when the server doesn't
 /// run the build's own file (or a link to it) and the two differ.
 pub fn install(built: &Path, binary: &Path) -> Result<(), String> {
-    let target = std::fs::canonicalize(binary).unwrap_or_else(|_| binary.to_path_buf());
-    let built = std::fs::canonicalize(built).unwrap_or_else(|_| built.to_path_buf());
+    let target = switchboard_sys::canonicalize(binary).unwrap_or_else(|_| binary.to_path_buf());
+    let built = switchboard_sys::canonicalize(built).unwrap_or_else(|_| built.to_path_buf());
     if target == built {
         return Ok(());
     }
@@ -544,14 +541,14 @@ pub fn install(built: &Path, binary: &Path) -> Result<(), String> {
 /// ancestor holding cargo's `CACHEDIR.TAG` (as build.rs finds one), or lies
 /// under the target directory this build was made in.
 pub fn in_target_dir(binary: &Path) -> bool {
-    let real = std::fs::canonicalize(binary).unwrap_or_else(|_| binary.to_path_buf());
+    let real = switchboard_sys::canonicalize(binary).unwrap_or_else(|_| binary.to_path_buf());
     let tagged = |dir: &Path| {
         std::fs::read_to_string(dir.join("CACHEDIR.TAG")).is_ok_and(|tag| tag.contains("cargo"))
     };
     let built_in = nonempty(env!("SWITCHBOARD_TARGET_DIR"));
     real.ancestors().skip(1).any(tagged)
         || built_in.is_some_and(|target| {
-            let target = std::fs::canonicalize(&target).unwrap_or(target);
+            let target = switchboard_sys::canonicalize(&target).unwrap_or(target);
             real.starts_with(target)
         })
 }
@@ -614,7 +611,7 @@ fn put(home: &Path, built: &Path, on: &Path) -> Result<(), String> {
     let folder = on.parent().unwrap_or(Path::new("."));
     let new = folder.join(format!(".switchboard.link-{}", std::process::id()));
     let _ = std::fs::remove_file(&new);
-    std::os::unix::fs::symlink(&to, &new)
+    switchboard_sys::fs::symlink(&to, &new)
         .and_then(|()| std::fs::rename(&new, on))
         .map_err(|e| {
             let _ = std::fs::remove_file(&new);
@@ -1035,6 +1032,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_restart_from_a_target_directory_lands_on_the_installed_build_else_a_copy() {
         let dir = fresh("restart-on");
@@ -1052,7 +1050,7 @@ mod tests {
         // through.
         let link = home.join(".local/bin/switchboard");
         std::fs::create_dir_all(home.join(".local/bin")).unwrap();
-        std::os::unix::fs::symlink(&binary, &link).unwrap();
+        switchboard_sys::fs::symlink(&binary, &link).unwrap();
         assert_eq!(restart_on(&home, &binary), link);
         let built = dir.join("built");
         let new = "#!/bin/sh\necho 'switchboard 0.0.1 (x)'\n";
@@ -1212,6 +1210,7 @@ mod tests {
         assert_eq!(commit_in("0.2.0"), None);
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_build_is_from_head_when_its_commit_has_heads_history() {
         let dir = fresh("built-from");
@@ -1229,7 +1228,7 @@ mod tests {
             let path = dir.join(name);
             std::fs::write(&path, format!("#!/bin/sh\necho '{line}'\n")).unwrap();
             let mut mode = std::fs::metadata(&path).unwrap().permissions();
-            std::os::unix::fs::PermissionsExt::set_mode(&mut mode, 0o755);
+            switchboard_sys::fs::PermissionsExt::set_mode(&mut mode, 0o755);
             std::fs::set_permissions(&path, mode).unwrap();
             path
         };
@@ -1255,7 +1254,7 @@ mod tests {
         let built = dir.join("built");
         let link = dir.join("link");
         std::fs::write(&built, "#!/bin/sh\necho 'switchboard 0.0.1 (x)'\n").unwrap();
-        std::os::unix::fs::symlink(&built, &link).unwrap();
+        switchboard_sys::fs::symlink(&built, &link).unwrap();
         let before = Stamp::of(&built);
         // The server runs the build's own file, through a link: nothing to do.
         install(&built, &link).unwrap();

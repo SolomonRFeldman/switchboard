@@ -99,7 +99,7 @@ pub fn record(state: &Path, counts: &[Count], now: i64) {
         return;
     }
     {
-        use std::os::unix::fs::PermissionsExt;
+        use switchboard_sys::fs::PermissionsExt;
         let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700));
     }
     util::append_quietly(dir.join(format!("{}.tsv", day_of(now))), lines);

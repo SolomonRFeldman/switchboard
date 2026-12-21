@@ -215,12 +215,8 @@ fn iso(ms: i64) -> String {
 
 /// A folder a session can be resumed in: there, and readable.
 fn usable(dir: &str) -> bool {
-    let Ok(c) = std::ffi::CString::new(dir) else {
-        return false;
-    };
-    // SAFETY: access only reads the path it is given.
-    let readable = unsafe { libc::access(c.as_ptr(), libc::R_OK | libc::X_OK) } == 0;
-    readable && fs::metadata(dir).is_ok_and(|m| m.is_dir())
+    // Listing it is what being readable is.
+    fs::read_dir(dir).is_ok() && fs::metadata(dir).is_ok_and(|m| m.is_dir())
 }
 
 fn parent(dir: &str) -> Option<String> {
@@ -319,9 +315,11 @@ pub fn find_sessions(target: &str, projects: &Path) -> Vec<Session> {
     }
 
     status("verifying session working directories");
-    let nested = format!("{target}/.claude/worktrees/");
+    let here = util::slashed(target);
+    let nested = format!("{here}/.claude/worktrees/");
     let ran_here = |dir: &str| {
-        !dir.starts_with(&nested) && (dir == target || dir.starts_with(&format!("{target}/")))
+        let dir = util::slashed(dir);
+        !dir.starts_with(&nested) && (dir == here || dir.starts_with(&format!("{here}/")))
     };
     let mut found: Vec<Session> = files
         .into_iter()
@@ -576,7 +574,7 @@ pub fn main(args: Vec<String>) -> ExitCode {
     ));
     let mut claude_args = vec!["--resume".to_string(), session.id.clone()];
     claude_args.extend(args.iter().cloned());
-    let child = Command::new("claude")
+    let child = Command::new(crate::util::program("claude"))
         .args(crate::setup::plugin::with_pane_settings(claude_args))
         .current_dir(&session.cwd)
         .spawn();
@@ -591,12 +589,10 @@ pub fn main(args: Vec<String>) -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    // SAFETY: ignoring SIGINT in this process alone, after Claude has
+    // Ignored in this process alone, after Claude has
     // started with the default, so Ctrl-C at the terminal reaches Claude and
     // doesn't end this process first.
-    unsafe {
-        libc::signal(libc::SIGINT, libc::SIG_IGN);
-    }
+    switchboard_sys::process::ignore_interrupts();
     match child.wait() {
         Ok(status) => match status.code() {
             Some(code) => ExitCode::from(code.clamp(0, 255) as u8),

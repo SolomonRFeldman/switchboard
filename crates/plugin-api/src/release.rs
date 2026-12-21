@@ -26,11 +26,11 @@ use std::cmp::Ordering;
 use std::fmt;
 use std::fs;
 use std::io::{Read, Write};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
+use switchboard_sys::fs::{OpenOptionsExt, PermissionsExt};
+use switchboard_sys::process::CommandExt;
 
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::Value;
@@ -463,7 +463,7 @@ pub fn replace_as(target: &Path, binary: &[u8], app: &str, expect: Option<&str>)
             _ => Ok(said),
         })
         .and_then(|said| {
-            fs::rename(&new, target)
+            switchboard_sys::replace_program(&new, target)
                 .with_context(|| format!("couldn't put it in place of {}", target.display()))?;
             Ok(said)
         });
@@ -533,8 +533,7 @@ fn spawn_version(binary: &Path, app: &str) -> Result<std::process::Child> {
             .spawn();
         match spawned {
             Err(e)
-                if e.raw_os_error() == Some(libc::ETXTBSY)
-                    && started.elapsed() < Duration::from_secs(2) =>
+                if switchboard_sys::is_busy(&e) && started.elapsed() < Duration::from_secs(2) =>
             {
                 std::thread::sleep(Duration::from_millis(20));
             }

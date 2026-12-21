@@ -52,6 +52,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::time::Duration;
+use switchboard_sys::RealPath as _;
 
 use regex::Regex;
 use serde_json::{Map, Value, json};
@@ -340,7 +341,7 @@ pub async fn check(service: &str) -> Connection {
         std::env::var("PATH").unwrap_or_default(),
         paths::home_join(".local/bin").display()
     );
-    let mut cmd = tokio::process::Command::new("claude");
+    let mut cmd = tokio::process::Command::new(crate::util::program("claude"));
     cmd.args(["mcp", "get", &format!("claude.ai {service}")])
         .current_dir(std::env::temp_dir())
         .env("PATH", path)
@@ -536,7 +537,7 @@ async fn call(
         std::env::var("PATH").unwrap_or_default(),
         paths::home_join(".local/bin").display()
     );
-    let mut cmd = tokio::process::Command::new("claude");
+    let mut cmd = tokio::process::Command::new(crate::util::program("claude"));
     cmd.args(args(tool, input))
         .current_dir(std::env::temp_dir())
         .env("PATH", path)
@@ -706,8 +707,8 @@ fn tool_results_root() -> PathBuf {
 /// The file a result says it was saved to, by its real path, when that is a
 /// file directly in a `tool-results` folder under `root`.
 fn saved_result(named: &Path, root: &Path) -> Option<PathBuf> {
-    let real = named.canonicalize().ok()?;
-    let root = root.canonicalize().ok()?;
+    let real = named.real_path().ok()?;
+    let root = root.real_path().ok()?;
     let in_tool_results = real
         .parent()
         .and_then(Path::file_name)
@@ -929,7 +930,7 @@ mod tests {
         std::fs::write(&saved, "big").unwrap();
         assert_eq!(
             saved_result(&saved, &root),
-            Some(saved.canonicalize().unwrap())
+            Some(saved.real_path().unwrap())
         );
 
         let yours = home.path().join("notes.txt");
@@ -946,7 +947,7 @@ mod tests {
         let up = folder.join("../../../../notes.txt");
         assert_eq!(saved_result(&up, &root), None, "climbing out");
         let link = folder.join("link.txt");
-        std::os::unix::fs::symlink(&yours, &link).unwrap();
+        switchboard_sys::fs::symlink(&yours, &link).unwrap();
         assert_eq!(saved_result(&link, &root), None, "a link out");
         assert!(yours.exists());
     }

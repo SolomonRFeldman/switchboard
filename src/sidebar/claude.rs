@@ -426,7 +426,7 @@ fn only_waits(command: &str) -> bool {
         let Some(first) = words.next() else {
             return true;
         };
-        let first = match first.rsplit_once('/') {
+        let first = match first.rsplit_once(std::path::is_separator) {
             Some((dir, name)) if SYSTEM_BINS.contains(&dir) => name,
             Some(_) => return false,
             None => first,

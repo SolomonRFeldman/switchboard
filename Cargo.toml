@@ -25,8 +25,8 @@ default-run = "switchboard"
 # `default-members` names them all, so fmt, clippy and the tests run over
 # every crate with no flag.
 [workspace]
-members = ["crates/ui", "crates/plugin-api", "crates/vim", "crates/highlight", "crates/diff", "crates/notes"]
-default-members = [".", "crates/ui", "crates/plugin-api", "crates/vim", "crates/highlight", "crates/diff", "crates/notes"]
+members = ["crates/sys", "crates/ui", "crates/plugin-api", "crates/vim", "crates/highlight", "crates/diff", "crates/notes"]
+default-members = [".", "crates/sys", "crates/ui", "crates/plugin-api", "crates/vim", "crates/highlight", "crates/diff", "crates/notes"]
 
 [[bin]]
 name = "switchboard"
@@ -39,12 +39,15 @@ path = "src/lib.rs"
 # and a C compiler (which linking needs anyway): TLS is rustls, D-Bus is zbus,
 # and no crate links a system library the person would have to install.
 [build-dependencies]
+switchboard-sys = { path = "crates/sys" }
 serde_json = "1"
 
 [dependencies]
 anyhow = "1"
 # What the workspace and the apps in its panes draw with (crates/ui).
 switchboard-ui = { path = "crates/ui" }
+# What is asked of the system by Unix's names, on Windows too (crates/sys).
+switchboard-sys = { path = "crates/sys", features = ["async"] }
 # What a plugin and the workspace say to each other (crates/plugin-api).
 switchboard-plugin-api = { path = "crates/plugin-api", features = ["release", "async"] }
 # The diff (crates/diff), an app of its own and the first plugin, which
@@ -146,6 +149,26 @@ emojis = "0.9.1"
 # Secret Service (the Keychain's part), notifications, logind's idle, lock and
 # sleep inhibitor.
 zbus = { version = "6", default-features = false, features = ["default-rt", "proxy"] }
+
+[target.'cfg(windows)'.dependencies]
+# Windows' own services, where macOS has a command for each: the Credential
+# Manager, the clipboard, whether you are at the computer, keeping it awake
+# (src/platform/windows.rs).
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security_Credentials",
+    "Win32_System_DataExchange",
+    "Win32_System_Memory",
+    "Win32_System_Ole",
+    "Win32_System_Power",
+    "Win32_System_RemoteDesktop",
+    "Win32_System_SystemInformation",
+    "Win32_System_SystemServices",
+    "Win32_System_Threading",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 [features]
 default = ["net", "phone", "merge-queue", "routines", "coordinator", "browser"]

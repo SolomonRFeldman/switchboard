@@ -60,8 +60,7 @@ const TAIL: u64 = 300;
 /// A new ID: `n-` and twelve hex digits.
 pub fn new() -> String {
     let mut bytes = [0u8; 6];
-    let read = fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut bytes));
-    if read.is_err() {
+    if switchboard_sys::random(&mut bytes).is_err() {
         use std::hash::{BuildHasher, Hasher};
         let mut hasher = std::hash::RandomState::new().build_hasher();
         hasher.write_u128(
@@ -232,7 +231,7 @@ pub fn note_files(dir: &Path) -> Vec<PathBuf> {
 }
 
 fn real(path: &Path) -> PathBuf {
-    fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+    switchboard_sys::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 /// The notes holding `id`, the one made first first: the copy of a note's
@@ -511,12 +510,13 @@ pub fn migrate_claims(root: &Path, dir: &Path) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use switchboard_sys::RealPath as _;
 
     fn temp(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("sb-note-id-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
-        dir.canonicalize().unwrap()
+        dir.real_path().unwrap()
     }
 
     fn set_mtime(path: &Path, secs: u64) {

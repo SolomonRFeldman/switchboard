@@ -560,7 +560,7 @@ pub fn write_own(
     let mut data = read_own(dir, file)
         .map_err(|e| format!("{} can't be read ({e}); fix it first", files::shown(file)))?;
     let full = at(dir, file);
-    let full = fs::canonicalize(&full).unwrap_or(full);
+    let full = switchboard_sys::canonicalize(&full).unwrap_or(full);
     match parsed {
         Typed::Remove => {
             data.shift_remove(key);
@@ -571,11 +571,11 @@ pub fn write_own(
         Typed::Error(_) => unreachable!("returned above"),
     }
     let mode = {
-        use std::os::unix::fs::PermissionsExt;
+        use switchboard_sys::fs::PermissionsExt;
         fs::metadata(&full).map_or(0o600, |m| m.permissions().mode() & 0o777)
     };
     let write = || -> std::io::Result<()> {
-        use std::os::unix::fs::PermissionsExt;
+        use switchboard_sys::fs::PermissionsExt;
         fs::create_dir_all(full.parent().unwrap_or(dir))?;
         let tmp = PathBuf::from(format!("{}.tmp", full.display()));
         fs::write(
@@ -1232,12 +1232,16 @@ mod tests {
         );
         write_own(&dir, "sidebar.json", "width", Kind::Number, "32", 20).unwrap();
         {
-            use std::os::unix::fs::PermissionsExt;
+            use switchboard_sys::fs::PermissionsExt;
             let mode = fs::metadata(dir.join("sidebar.json"))
                 .unwrap()
                 .permissions()
                 .mode();
-            assert_eq!(mode & 0o777, 0o600, "a new file is only yours");
+            assert_eq!(
+                mode & 0o777 & !switchboard_sys::fs::ALWAYS,
+                0o600,
+                "a new file is only yours"
+            );
         }
         let _ = fs::remove_dir_all(&dir);
     }

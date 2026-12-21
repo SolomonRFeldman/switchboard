@@ -27,9 +27,9 @@
 //! Claude session the server found in front on it with its transcript.
 
 use std::io::Write;
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+use switchboard_sys::net::UnixStream;
 
 use anyhow::{Result, anyhow, bail};
 use futures_util::future::LocalBoxFuture;
@@ -389,7 +389,8 @@ pub fn server_idle_ms() -> Option<(f64, bool)> {
 /// handed to `each`, until it hangs up or refuses, which is the error.
 pub async fn watch(mut each: impl FnMut(Value)) -> Result<()> {
     use tokio::io::AsyncWriteExt;
-    let mut stream = tokio::net::UnixStream::connect(crate::mux::socket::socket_path()).await?;
+    let mut stream =
+        switchboard_sys::aio::UnixStream::connect(crate::mux::socket::socket_path()).await?;
     let msg = ClientMsg::Command {
         args: vec!["watch".into()],
         cwd: crate::paths::home(),

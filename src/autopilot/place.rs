@@ -135,6 +135,7 @@ pub fn kind_of(mine: &Mine, now: f64) -> Kind {
 pub(crate) mod tests {
     use super::*;
     use std::fs;
+    use switchboard_sys::RealPath as _;
 
     pub fn mine(tab: u32, since: f64, state: TabState, in_worktree: bool) -> Mine {
         Mine {
@@ -222,7 +223,7 @@ pub(crate) mod tests {
         )
         .unwrap();
         fs::write(repo.join(".git/worktrees/x/commondir"), "../..\n").unwrap();
-        let repo = repo.canonicalize().unwrap();
+        let repo = repo.real_path().unwrap();
         assert!(in_worktree_of(&[tree.join("src")], &repo));
         assert!(
             !in_worktree_of(std::slice::from_ref(&repo), &repo),

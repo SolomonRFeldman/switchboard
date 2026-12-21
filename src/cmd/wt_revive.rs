@@ -102,7 +102,7 @@ fn read_cache() -> (Map<String, Value>, Map<String, Value>) {
 fn write_cache(transcripts: Map<String, Value>, repos: Map<String, Value>) {
     let file = cache_file();
     if let Some(dir) = file.parent() {
-        use std::os::unix::fs::DirBuilderExt;
+        use switchboard_sys::fs::DirBuilderExt;
         let _ = fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)

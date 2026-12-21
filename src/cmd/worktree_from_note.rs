@@ -30,6 +30,7 @@
 
 use std::fs;
 use std::process::ExitCode;
+use switchboard_sys::RealPath as _;
 
 use crate::autopilot::mode::Sources;
 use crate::notes::id;
@@ -58,7 +59,7 @@ pub(crate) fn run(
         .unwrap_or(worktree::DEFAULT_WORKTREE_DIR);
     let given_dir = crate::notes::store::notes_dir();
     let dir = given_dir
-        .canonicalize()
+        .real_path()
         .map_err(|_| format!("no notes directory at {}", given_dir.display()))?;
     let file = note_file(&dir, note)?;
     let name = file

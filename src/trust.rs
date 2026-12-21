@@ -45,6 +45,7 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use switchboard_sys::RealPath as _;
 
 use crate::worktree::git;
 use crate::{paths, util};
@@ -108,7 +109,7 @@ pub fn in_review_dir(path: &Path) -> bool {
 /// `in_review_dir` under another home.
 pub fn in_review_dir_of(home: &Path, path: &Path) -> bool {
     let dir = review_dir_in(home);
-    path.starts_with(&dir) || dir.canonicalize().is_ok_and(|real| path.starts_with(real))
+    path.starts_with(&dir) || dir.real_path().is_ok_and(|real| path.starts_with(real))
 }
 
 /// Whether the worktree at `dir` carries the untrusted mark in its config.
@@ -135,7 +136,7 @@ pub fn is_untrusted(dir: &Path) -> bool {
 pub fn is_untrusted_of(home: &Path, dir: &Path) -> bool {
     in_review_dir_of(home, dir)
         || dir
-            .canonicalize()
+            .real_path()
             .is_ok_and(|real| in_review_dir_of(home, &real))
         || marked(dir)
 }
@@ -145,7 +146,7 @@ pub fn is_untrusted_of(home: &Path, dir: &Path) -> bool {
 /// `<gitdir>/config.worktree`, where `git config --worktree` writes it.
 pub fn is_untrusted_without_git(dir: &Path) -> bool {
     in_review_dir(dir)
-        || dir.canonicalize().is_ok_and(|real| in_review_dir(&real))
+        || dir.real_path().is_ok_and(|real| in_review_dir(&real))
         || marked_in_file(dir)
 }
 
@@ -202,7 +203,7 @@ pub fn refusal(dir: &Path) -> String {
 // ── Trusted directories ─────────────────────────────────────────────────────
 
 fn real_dir(path: &Path) -> Option<PathBuf> {
-    path.canonicalize().ok()
+    path.real_path().ok()
 }
 
 /// Whether `<real>/.config/switchboard/trusted-dirs` lists `dir` by its
@@ -528,7 +529,7 @@ mod tests {
             ));
             let _ = fs::remove_dir_all(&dir);
             fs::create_dir_all(&dir).unwrap();
-            Temp(dir.canonicalize().unwrap())
+            Temp(dir.real_path().unwrap())
         }
     }
 

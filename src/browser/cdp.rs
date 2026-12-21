@@ -77,7 +77,7 @@ pub fn find_chrome() -> Option<PathBuf> {
 fn make_profile(profile: &Path) -> Result<(), String> {
     std::fs::create_dir_all(profile)
         .map_err(|e| format!("Couldn't make {}: {e}", profile.display()))?;
-    use std::os::unix::fs::PermissionsExt;
+    use switchboard_sys::fs::PermissionsExt;
     let _ = std::fs::set_permissions(profile, std::fs::Permissions::from_mode(0o700));
     no_preloading(profile);
     Ok(())
@@ -145,7 +145,7 @@ pub fn launch(
     css: (u32, u32),
     scale: f64,
 ) -> Result<Launched, String> {
-    use std::os::unix::process::CommandExt;
+    use switchboard_sys::process::CommandExt;
     make_profile(profile)?;
     let active = profile.join("DevToolsActivePort");
     if let Some(ws) = running(&active) {
@@ -208,11 +208,9 @@ pub fn launch(
 
 /// Ends a Chrome that didn't start in time, and what it started.
 fn stop(child: &mut Child) {
-    let pid = child.id() as i32;
-    // SAFETY: a signal to the group the view's Chrome leads.
-    unsafe {
-        libc::kill(-pid, libc::SIGTERM);
-    }
+    // The group the view's Chrome leads.
+    let pid = i64::from(child.id());
+    switchboard_sys::process::terminate_group(pid);
     let until = Instant::now() + Duration::from_secs(2);
     while Instant::now() < until {
         if let Ok(Some(_)) = child.try_wait() {
@@ -220,10 +218,7 @@ fn stop(child: &mut Child) {
         }
         std::thread::sleep(Duration::from_millis(25));
     }
-    // SAFETY: as above.
-    unsafe {
-        libc::kill(-pid, libc::SIGKILL);
-    }
+    switchboard_sys::process::kill_group(pid);
     let _ = child.wait();
 }
 
@@ -241,7 +236,7 @@ pub fn count(url: &str) {
 /// Opens the view's profile in a visible Chrome window at `url`, for you to
 /// sign in, left running on its own.
 pub fn sign_in(chrome: &Path, profile: &Path, url: &str) -> Result<(), String> {
-    use std::os::unix::process::CommandExt;
+    use switchboard_sys::process::CommandExt;
     make_profile(profile)?;
     // The views' Chrome, closing with their pages, may still hold the
     // profile a moment, or have none left to close it (a view that ended
@@ -331,13 +326,9 @@ fn profile_held(profile: &Path) -> bool {
     let pid = to
         .to_string_lossy()
         .rsplit_once('-')
-        .and_then(|(_, pid)| pid.parse::<i32>().ok());
+        .and_then(|(_, pid)| pid.parse::<i64>().ok());
     match pid {
-        // SAFETY: signal 0 only asks whether the process is there.
-        Some(pid) if pid > 0 => {
-            let alive = unsafe { libc::kill(pid, 0) } == 0;
-            alive || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
-        }
+        Some(pid) if pid > 0 => switchboard_sys::process::is_alive(pid),
         _ => true,
     }
 }
@@ -1366,11 +1357,11 @@ mod tests {
         let lock = dir.join("SingletonLock");
         assert!(profile_free(&dir, Duration::ZERO));
         // A lock whose Chrome is running, this process standing in.
-        std::os::unix::fs::symlink(format!("host-{}", std::process::id()), &lock).unwrap();
+        switchboard_sys::fs::symlink(format!("host-{}", std::process::id()), &lock).unwrap();
         assert!(!profile_free(&dir, Duration::from_millis(150)));
         std::fs::remove_file(&lock).unwrap();
         // One left by a Chrome that has gone.
-        std::os::unix::fs::symlink(format!("host-{}", i32::MAX), &lock).unwrap();
+        switchboard_sys::fs::symlink(format!("host-{}", i32::MAX), &lock).unwrap();
         assert!(profile_free(&dir, Duration::ZERO));
         std::fs::remove_file(&lock).unwrap();
         assert!(profile_free(&dir, Duration::ZERO));

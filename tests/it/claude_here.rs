@@ -117,7 +117,7 @@ fn finds_the_target_s_sessions_last_active_first_with_each_one_s_own_directory()
     )
     .unwrap();
     // A transcript that can't be read: a link to nothing, by a session's name.
-    std::os::unix::fs::symlink(
+    switchboard_sys::fs::symlink(
         Path::new(&work).join("gone.jsonl"),
         repo_project.join(format!("{}.jsonl", uuid())),
     )

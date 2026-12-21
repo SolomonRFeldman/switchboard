@@ -200,8 +200,8 @@ fn remote_url(config: &str, remote: &str) -> Option<String> {
 pub fn gone_worktree(dir: &Path) -> Option<(PathBuf, String)> {
     static GONE: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"^(.*)/\.claude/worktrees/([^/]+)$").unwrap());
-    let text = dir.to_str()?;
-    let at = GONE.captures(text)?;
+    let text = crate::util::slashed(dir);
+    let at = GONE.captures(&text)?;
     if dir.exists() {
         return None;
     }

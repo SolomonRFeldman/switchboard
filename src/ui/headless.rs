@@ -26,10 +26,10 @@
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use switchboard_sys::net::{UnixListener, UnixStream};
 
 use alacritty_terminal::event::VoidListener;
 use alacritty_terminal::grid::Dimensions;
@@ -935,7 +935,7 @@ pub fn serve(
     // Yours alone, as the server's own socket is: whoever connects types
     // into the workspace and reads it.
     {
-        use std::os::unix::fs::PermissionsExt;
+        use switchboard_sys::fs::PermissionsExt;
         std::fs::set_permissions(listen, std::fs::Permissions::from_mode(0o600))?;
     }
     // Once the server ends the client (it was cleaned up, killed), wake
@@ -952,7 +952,11 @@ pub fn serve(
                 .ended
                 .is_some()
             {
-                let _ = UnixStream::connect(&wake);
+                // Its socket gone with the server's folder, nothing can
+                // wake the listener, nor reach this client again.
+                if UnixStream::connect(&wake).is_err() {
+                    std::process::exit(0);
+                }
                 return;
             }
         }

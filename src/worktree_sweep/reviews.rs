@@ -28,6 +28,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use switchboard_sys::RealPath as _;
 
 use crate::util;
 use crate::worktree::git_safe;
@@ -154,7 +155,7 @@ fn unseen(c: &Checkout, seen: &Seen, now: SystemTime) -> bool {
 
 /// The try's home for the checkout at `tree`, as `switchboard try` names it.
 fn try_home(tree: &Path) -> PathBuf {
-    let real = tree.canonicalize().unwrap_or_else(|_| tree.to_path_buf());
+    let real = tree.real_path().unwrap_or_else(|_| tree.to_path_buf());
     crate::cmd::try_::home_of(Path::new(crate::cmd::try_::ROOT), &real)
 }
 
@@ -168,7 +169,7 @@ const TRY_BUSY: Duration = Duration::from_secs(60 * 60);
 /// rules (written on each run) changed within `TRY_BUSY`.
 fn try_runs(tree: &Path) -> bool {
     let home = try_home(tree);
-    if std::os::unix::net::UnixStream::connect(crate::cmd::try_::socket_of(&home)).is_ok() {
+    if switchboard_sys::net::UnixStream::connect(crate::cmd::try_::socket_of(&home)).is_ok() {
         return true;
     }
     [home.clone(), crate::cmd::try_sealed::profile_file(&home)]
@@ -184,13 +185,13 @@ pub fn kept(c: &Checkout, open: &[PathBuf]) -> bool {
     if super::is_open(&c.tree, open) || try_runs(&c.tree) {
         return true;
     }
-    let real = c.tree.canonicalize().unwrap_or_else(|_| c.tree.clone());
+    let real = c.tree.real_path().unwrap_or_else(|_| c.tree.clone());
     let listed = git_safe(&c.main, &["worktree", "list", "--porcelain"])
         .ok()
         .map(|p| super::parse(&p))
         .unwrap_or_default();
     let its_own = listed.iter().any(|w| {
-        w.path.canonicalize().ok().as_ref() == Some(&real)
+        w.path.real_path().ok().as_ref() == Some(&real)
             && w.branch.as_deref() == Some(c.branch().as_str())
             && !w.locked
     });
@@ -320,7 +321,7 @@ mod tests {
             std::fs::write(main.join("a.txt"), "a\n").unwrap();
             run(&main, &["add", "a.txt"]);
             run(&main, &["commit", "-q", "-m", "start"]);
-            let main = main.canonicalize().unwrap();
+            let main = main.real_path().unwrap();
             Setup { dir, main }
         }
 

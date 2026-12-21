@@ -14,6 +14,7 @@ use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::sync::LazyLock;
+use switchboard_sys::RealPath as _;
 
 use anyhow::{Result, anyhow};
 use regex::Regex;
@@ -107,7 +108,7 @@ pub fn link_local_settings(root: &Path, worktree: &Path) -> Result<()> {
     if let Some(dir) = target.parent() {
         fs::create_dir_all(dir)?;
     }
-    std::os::unix::fs::symlink(&source, &target)?;
+    switchboard_sys::fs::symlink(&source, &target)?;
     Ok(())
 }
 
@@ -867,20 +868,30 @@ pub fn shell_quote(word: &str) -> String {
     format!("'{}'", word.replace('\'', r"'\''"))
 }
 
+/// A word quoted for a line typed into a pane's shell: PowerShell's on
+/// Windows, else a POSIX shell's.
+pub fn typed_quote(word: &str) -> String {
+    if cfg!(windows) {
+        crate::pwsh::typed(word)
+    } else {
+        shell_quote(word)
+    }
+}
+
 /// This program as a shell runs it, `'<switchboard>' <name>`: the binary's
 /// own path, so the shell function works whether or not `<name>` is linked
 /// onto the PATH.
 pub fn self_command(name: &str) -> String {
     let exe = std::env::current_exe()
         .ok()
-        .and_then(|p| p.canonicalize().ok())
+        .and_then(|p| p.real_path().ok())
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_else(|| "switchboard".into());
     format!("{} {name}", shell_quote(&exe))
 }
 
 /// The program each worktree command's shell function runs.
-fn program_of(function: &str) -> &'static str {
+pub fn program_of(function: &str) -> &'static str {
     match function {
         "wt" => "worktree-from-ticket",
         "wtb" => "worktree-from-branch",
@@ -1045,8 +1056,12 @@ pub fn init_shell(args: &[String], function: &str) -> Option<ExitCode> {
             println!("{}", shell_function(function));
             ExitCode::SUCCESS
         }
+        Some("pwsh" | "powershell") => {
+            println!("{}", crate::pwsh::shell_function(function));
+            ExitCode::SUCCESS
+        }
         _ => fail(&format!(
-            "init requires a shell: {} init <zsh|bash>",
+            "init requires a shell: {} init <zsh|bash|pwsh>",
             program_of(function)
         )),
     })
@@ -1054,8 +1069,11 @@ pub fn init_shell(args: &[String], function: &str) -> Option<ExitCode> {
 
 /// The shell a tab that starts work runs: yours (`$SHELL`) when it is zsh
 /// or bash, which the functions `init` writes are for; else zsh or bash,
-/// whichever is there.
+/// whichever is there. On Windows, PowerShell.
 pub fn work_shell() -> String {
+    if cfg!(windows) {
+        return crate::pwsh::program().to_string();
+    }
     let yours = std::env::var("SHELL").unwrap_or_default();
     let name = Path::new(&yours)
         .file_name()
@@ -1080,6 +1098,9 @@ pub fn work_shell() -> String {
 /// start and lost its Enter when the prompt wasn't ready (shape-batch's
 /// comment); a command has nothing to race.
 pub fn tab_command(script: &str, name: &str, args: &[String]) -> Vec<String> {
+    if cfg!(windows) {
+        return crate::pwsh::tab_command(script, args);
+    }
     let shell = work_shell();
     let line = format!("{script}; exec {} -i", shell_quote(&shell));
     let mut command = vec![shell, "-i".into(), "-c".into(), line, name.to_string()];
@@ -1091,6 +1112,9 @@ pub fn tab_command(script: &str, name: &str, args: &[String]) -> Vec<String> {
 /// from its `init` (`wt` from `worktree-from-ticket`), so it is there
 /// whether or not your rc defines it, and runs it with `args`.
 pub fn tab_running(program: &str, function: &str, args: &[String]) -> Vec<String> {
+    if cfg!(windows) {
+        return crate::pwsh::tab_running(function, args);
+    }
     let shell = work_shell();
     let kind = if shell.ends_with("bash") {
         "bash"
@@ -1145,6 +1169,9 @@ pub fn opens_work(command: &[String]) -> bool {
         }
         _ => command,
     };
+    if cfg!(windows) {
+        return ["wt", "wtb"].iter().any(|f| crate::pwsh::runs(command, f));
+    }
     match command {
         [_, i, c, line, function, ..] => {
             i == "-i"

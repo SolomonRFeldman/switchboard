@@ -799,7 +799,7 @@ impl Server {
             // The file a name leads to, links followed, is what is read
             // or opened, so its own ending decides its kind: a link named
             // as a picture may lead to a file the desktop would run.
-            let file = match named.canonicalize() {
+            let file = match switchboard_sys::canonicalize(&named) {
                 Ok(real) if real.is_file() => real,
                 _ => return Reply::fail(format!("look: no file {}", named.display())),
             };
@@ -1993,7 +1993,7 @@ impl Server {
 /// A program's name without its folder: `claude` for
 /// `/usr/local/bin/claude`.
 fn program_name(path: &str) -> String {
-    path.rsplit('/').next().unwrap_or(path).to_string()
+    crate::mux::program::file(path).to_string()
 }
 
 /// A command line as the close questions list it: the program by its name
@@ -2037,9 +2037,12 @@ fn program_line(args: &[String], own_exe: &str) -> String {
     // rsync's `/./`, says what is copied).
     // The home without a trailing slash, so `HOME=/home/me/` matches too.
     let home = crate::paths::home().display().to_string();
-    let home = home.trim_end_matches('/');
+    let home = home.trim_end_matches(std::path::is_separator);
     let from_home = |path: &str| match path.strip_prefix(home) {
-        Some(rest) if !home.is_empty() && (rest.is_empty() || rest.starts_with('/')) => {
+        Some(rest)
+            if !home.is_empty()
+                && (rest.is_empty() || rest.starts_with(std::path::is_separator)) =>
+        {
             format!("~{rest}")
         }
         _ => path.to_string(),
@@ -2048,10 +2051,12 @@ fn program_line(args: &[String], own_exe: &str) -> String {
     let short = |arg: &String| {
         let arg = without_query(arg);
         match arg.split_once('=') {
-            Some((key, value)) if key.starts_with('-') && value.starts_with('/') => {
+            Some((key, value))
+                if key.starts_with('-') && std::path::Path::new(value).is_absolute() =>
+            {
                 format!("{key}={}", from_home(value))
             }
-            _ if arg.starts_with('/') => from_home(&arg),
+            _ if std::path::Path::new(&*arg).is_absolute() => from_home(&arg),
             _ => arg,
         }
     };
@@ -2205,19 +2210,15 @@ fn title_of(first: &str) -> Option<(&str, &str)> {
     // shown as a title's are, never as part of the program's name.
     first
         .split_once(' ')
-        .filter(|(exe, rest)| !exe.contains('/') || has_link(rest))
+        .filter(|(exe, rest)| !exe.contains(std::path::is_separator) || has_link(rest))
 }
 
 /// Whether a program is a shell, by its name (a login shell's has a `-`
 /// before it).
 fn is_shell(command: &str) -> bool {
-    const SHELLS: &[&str] = &[
-        "sh", "bash", "zsh", "fish", "dash", "ksh", "mksh", "oksh", "yash", "ash", "tcsh", "csh",
-        "nu", "elvish", "xonsh", "pwsh",
-    ];
     let name = command.trim_start_matches('-');
-    let name = name.rsplit('/').next().unwrap_or(name);
-    SHELLS.contains(&name)
+    let name = crate::mux::program::file(name);
+    crate::mux::program::SHELLS.contains(&name)
 }
 
 crate::mux::part::core_part!(crate::ui::Ui, "the overlays", crate::ui::UiEvent => ui_event);
@@ -2303,9 +2304,9 @@ mod tests {
         // A literal holding `=` and a path on another host stay as they
         // are (however long the home, which the 60 columns may cut).
         let literal = line(&["grep", &format!("p={home}/x")]);
-        assert!(literal.starts_with("grep p=/") && !literal.contains('~'));
+        assert!(literal.starts_with("grep p=") && !literal.contains('~'));
         let remote = line(&["scp", &format!("host:{home}/f"), "."]);
-        assert!(remote.starts_with("scp host:/") && !remote.contains('~'));
+        assert!(remote.starts_with("scp host:") && !remote.contains('~'));
         assert_eq!(line(&["lazygit"]), "lazygit");
         assert_eq!(
             line(&["rsync", &format!("{home}/p/"), "b:d"]),

@@ -316,7 +316,7 @@ fn update(check: bool, force: bool, tag: Option<&str>) -> Result<ExitCode> {
 /// isn't a demo (`demo::running`); Enter is yes, a closed input no. Otherwise it says
 /// how to.
 fn offer_upgrade(version: &Version) {
-    if std::os::unix::net::UnixStream::connect(crate::mux::socket::socket_path()).is_err() {
+    if switchboard_sys::net::UnixStream::connect(crate::mux::socket::socket_path()).is_err() {
         return;
     }
     let how = format!(

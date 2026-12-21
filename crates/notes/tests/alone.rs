@@ -23,7 +23,7 @@ struct Tmp(PathBuf);
 
 impl Tmp {
     fn new(name: &str) -> Tmp {
-        let dir = PathBuf::from(format!("/tmp/sbn-{name}-{}", std::process::id()));
+        let dir = root().join(format!("sbn-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("home")).unwrap();
         Tmp(dir)
@@ -40,13 +40,38 @@ impl Drop for Tmp {
     }
 }
 
+/// Where the test's folder goes: `/tmp`, short enough for a socket's path
+/// on macOS, or on Windows, which has none, its folder for temporary files.
+fn root() -> PathBuf {
+    if cfg!(windows) {
+        std::env::temp_dir()
+    } else {
+        "/tmp".into()
+    }
+}
+
+/// Where the programs it runs are: the system's own folders, or on Windows,
+/// where git is wherever it was installed, this process's.
+fn path() -> String {
+    if cfg!(windows) {
+        std::env::var("PATH").unwrap()
+    } else {
+        "/usr/bin:/bin".into()
+    }
+}
+
 /// The environment of everything the test runs: the home made for it, the
 /// system's own programs on the PATH, no workspace to reach, no notes
 /// directory named (so `~/Notes` is the one), and no settings file.
 fn env(home: &Path) -> Vec<(&'static str, String)> {
     vec![
         ("HOME", home.to_string_lossy().into_owned()),
-        ("PATH", "/usr/bin:/bin".into()),
+        ("PATH", path()),
+        // Windows finds its own parts, sockets among them, by it.
+        (
+            "SystemRoot",
+            std::env::var("SystemRoot").unwrap_or_default(),
+        ),
         (
             "SWITCHBOARD_SETTINGS",
             home.join("no-settings.json").to_string_lossy().into_owned(),
@@ -85,7 +110,7 @@ fn it_opens_a_note_in_a_terminal_with_no_server() {
 
     // A state folder left open to other users is tightened as it starts.
     {
-        use std::os::unix::fs::PermissionsExt;
+        use switchboard_sys::fs::PermissionsExt;
         let state = home.join(".local/state/switchboard-notes");
         std::fs::create_dir_all(&state).unwrap();
         std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -109,6 +134,10 @@ fn it_opens_a_note_in_a_terminal_with_no_server() {
     drop(pty.slave);
     let mut reader = pty.master.try_clone_reader().unwrap();
     let mut writer = pty.master.take_writer().unwrap();
+    if cfg!(windows) {
+        // A pseudo-console asks where the cursor is before anything runs.
+        writer.write_all(b"\x1b[1;1R").unwrap();
+    }
     let (tx, rx) = mpsc::channel::<Vec<u8>>();
     std::thread::spawn(move || {
         let mut buf = [0u8; 8192];
@@ -177,7 +206,7 @@ fn it_opens_a_note_in_a_terminal_with_no_server() {
     // Its folders are its owner's alone, and nothing of a workspace was
     // made: no server was started, asked or needed.
     for own in [".local/state/switchboard-notes", ".cache/switchboard-notes"] {
-        use std::os::unix::fs::PermissionsExt;
+        use switchboard_sys::fs::PermissionsExt;
         let mode = std::fs::metadata(home.join(own))
             .unwrap()
             .permissions()
@@ -235,6 +264,7 @@ fn of_the_workspace_s_crates_it_depends_on_the_api_the_drawing_and_vim_alone() {
         by_path,
         [
             "switchboard-plugin-api",
+            "switchboard-sys",
             "switchboard-ui",
             "switchboard-vim"
         ]

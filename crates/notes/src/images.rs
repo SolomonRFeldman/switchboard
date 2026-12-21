@@ -141,8 +141,8 @@ pub fn resolve(root: &Path, note: &Path, path: &str) -> Option<PathBuf> {
         return None;
     }
     // Real paths, so neither a .. nor a link leads outside the notes.
-    let full = fs::canonicalize(note.parent()?.join(path)).ok()?;
-    let root = fs::canonicalize(root).ok()?;
+    let full = switchboard_sys::canonicalize(note.parent()?.join(path)).ok()?;
+    let root = switchboard_sys::canonicalize(root).ok()?;
     (full.starts_with(&root) && full != root).then_some(full)
 }
 
@@ -442,7 +442,7 @@ mod tests {
         );
         assert_eq!(
             resolve(s.root(), &path, &rel),
-            Some(fs::canonicalize(s.root().join(&rel)).unwrap())
+            Some(switchboard_sys::canonicalize(s.root().join(&rel)).unwrap())
         );
         assert_eq!(
             resolve(s.root(), &path, "../../etc/passwd"),

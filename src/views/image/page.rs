@@ -109,7 +109,7 @@ pub type Local = BTreeMap<String, PathBuf>;
 /// percent-encoded, so it reads the same in an attribute, in JSON and to
 /// Chrome whatever the path holds.
 pub fn file_url(path: &Path) -> String {
-    use std::os::unix::ffi::OsStrExt;
+    use switchboard_sys::ffi::OsStrExt;
     let mut url = String::from("file://");
     for &b in path.as_os_str().as_bytes() {
         if b.is_ascii_alphanumeric() || b"/-._~".contains(&b) {

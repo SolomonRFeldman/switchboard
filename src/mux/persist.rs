@@ -49,10 +49,10 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc as channel;
 use std::time::{Duration, Instant};
+use switchboard_sys::fs::PermissionsExt;
 
 use anyhow::{Result, bail};
 use ratatui::layout::Rect;
@@ -101,10 +101,6 @@ const EXPECT_FOR: Duration = Duration::from_secs(120);
 /// Programs started again in a restored pane: ones that only show something,
 /// as resurrect's default list was, so running them twice does no harm.
 const RESTARTABLE: &[&str] = &["nvim", "vim", "vi", "less", "man", "htop", "top"];
-/// Programs that are a shell, so a pane at its prompt saves no program.
-const SHELLS: &[&str] = &[
-    "sh", "bash", "zsh", "fish", "dash", "ksh", "mksh", "tcsh", "csh", "nu", "xonsh", "elvish",
-];
 
 // ── The file ────────────────────────────────────────────────────────────────
 
@@ -369,12 +365,12 @@ fn safe_id(id: &str) -> bool {
 /// A program's name from its first argument: `-zsh` (a login shell) and
 /// `/usr/bin/nvim` read as `zsh` and `nvim`.
 pub(crate) fn program_name(argv0: &str) -> &str {
-    let base = argv0.rsplit('/').next().unwrap_or(argv0);
+    let base = super::program::file(argv0);
     base.strip_prefix('-').unwrap_or(base)
 }
 
 pub(crate) fn is_shell(name: &str) -> bool {
-    SHELLS.contains(&name)
+    super::program::SHELLS.contains(&name)
         || std::env::var("SHELL")
             .ok()
             .is_some_and(|s| !s.is_empty() && program_name(&s) == name)
@@ -1824,7 +1820,7 @@ mod tests {
         let kept = || parse(&fs::read_to_string(dir.join(START)).unwrap()).unwrap();
         assert_eq!(kept(), big, "the larger of the two is kept");
         let mode = fs::metadata(dir.join(START)).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o600);
+        assert_eq!(mode & 0o777 & !switchboard_sys::fs::ALWAYS, 0o600);
         fs::remove_file(dir.join(FILE)).unwrap();
         fs::remove_file(dir.join(PREVIOUS)).unwrap();
         keep_start(&dir);
@@ -1848,7 +1844,11 @@ mod tests {
         write_file(&dir, &util::json_pretty(&second)).unwrap();
         assert_eq!(load_from(&dir), Some(second));
         let mode = fs::metadata(dir.join(FILE)).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o600, "what panes showed is yours alone");
+        assert_eq!(
+            mode & 0o777 & !switchboard_sys::fs::ALWAYS,
+            0o600,
+            "what panes showed is yours alone"
+        );
         fs::remove_file(dir.join(FILE)).unwrap();
         assert_eq!(load_from(&dir), Some(first));
         fs::remove_dir_all(&dir).unwrap();

@@ -152,7 +152,7 @@ pub fn migrate() {
     // A file kept elsewhere through a link is rewritten there, the link
     // left as it is; its backup beside the name, as a setting's write
     // keeps one.
-    let file = std::fs::canonicalize(&named).unwrap_or_else(|_| named.clone());
+    let file = switchboard_sys::canonicalize(&named).unwrap_or_else(|_| named.clone());
     // A link to its own backup is left alone, which the backup would
     // write over.
     let backup = bak_file(&named);
@@ -174,7 +174,7 @@ pub fn migrate() {
         return;
     }
     let mode = {
-        use std::os::unix::fs::PermissionsExt;
+        use switchboard_sys::fs::PermissionsExt;
         std::fs::metadata(&file).map_or(0o600, |m| m.permissions().mode() & 0o7777)
     };
     // The backup written anew, never through a link at its name.

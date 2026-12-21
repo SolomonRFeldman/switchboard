@@ -10,6 +10,10 @@
 //! run, and the file is a binary of its own, apart from tests/it, whose other
 //! tests' threads a change to the environment would race.
 
+// Its stand-ins and panes are Unix's programs; tests/windows.rs tests a
+// server of its own on Windows.
+#![cfg(unix)]
+
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::process::Command;

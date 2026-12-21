@@ -248,7 +248,7 @@ fn files_under(main: &Path, tree: &Path, dir: &Path) -> Option<Vec<PathBuf>> {
         };
         for e in entries.flatten() {
             let p = e.path();
-            let rel = p.strip_prefix(tree).unwrap_or(&p).to_string_lossy();
+            let rel = crate::util::slashed(p.strip_prefix(tree).unwrap_or(&p));
             if disposable(main, tree, &rel) {
                 continue;
             }
@@ -360,6 +360,7 @@ pub fn remove(offer: &Offer) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use switchboard_sys::RealPath as _;
 
     fn run(dir: &Path, args: &[&str]) -> String {
         let out = Command::new("git")
@@ -410,7 +411,7 @@ mod tests {
         run(&main, &["commit", "-q", "-m", "start"]);
         run(&main, &["push", "-q", "origin", "main"]);
         run(&main, &["fetch", "-q", "origin"]);
-        let main = main.canonicalize().unwrap();
+        let main = main.real_path().unwrap();
         let tree = main.join(UNDER).join("work");
         run(
             &main,

@@ -7,6 +7,7 @@
 //! asks in its own terminal, a pane's, as `wtpr` alone does.
 
 use crate::common;
+use switchboard_sys::RealPath as _;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -51,7 +52,7 @@ fn world() -> (TestServer, PathBuf, common::TestClient) {
     git(&repo, &["init", "-q"]);
     git(&repo, &["symbolic-ref", "HEAD", "refs/heads/main"]);
     git(&repo, &["commit", "-q", "--allow-empty", "-m", "start"]);
-    let repo = repo.canonicalize().unwrap();
+    let repo = repo.real_path().unwrap();
     let mut client = server.attach(120, 40);
     client.wait_text("$");
     server.ok(&["new-tab", "-c", repo.to_str().unwrap()]);
@@ -305,7 +306,7 @@ fn tab_marks_a_few_of_a_note_s_items_and_each_marked_gets_a_tab() {
 /// which the palette reads as it opens.
 fn in_front_at(server: &TestServer, client: &mut common::TestClient, row: &str, dir: &Path) {
     client.wait_for("the tab in front", |s| s.iter().any(|l| l.contains(row)));
-    let dir = dir.canonicalize().unwrap();
+    let dir = dir.real_path().unwrap();
     wait("the pane's directory", || {
         tabs(server)
             .iter()
@@ -314,7 +315,7 @@ fn in_front_at(server: &TestServer, client: &mut common::TestClient, row: &str, 
             .any(|p| {
                 p["cwd"]
                     .as_str()
-                    .and_then(|c| Path::new(c).canonicalize().ok())
+                    .and_then(|c| Path::new(c).real_path().ok())
                     .is_some_and(|c| c == dir)
             })
     });
@@ -443,7 +444,7 @@ fn reviewing_a_contributors_pr_lists_forks_prs_and_starts_review_pr_in_the_main_
         ],
     );
     git(&repo, &["reset", "-q", "--hard", "HEAD~1"]);
-    let repo = repo.canonicalize().unwrap();
+    let repo = repo.real_path().unwrap();
     let mut client = server.attach(120, 40);
     client.wait_text("$");
     server.ok(&["new-tab", "-c", repo.to_str().unwrap()]);
@@ -536,7 +537,7 @@ fn reviewing_a_contributors_pr_lists_forks_prs_and_starts_review_pr_in_the_main_
     let worktree = server
         .home
         .join(".cache/switchboard/pr-review/acme-widgets/7")
-        .canonicalize()
+        .real_path()
         .unwrap();
     assert_eq!(
         tab["options"]["@tab_dir"],
@@ -557,7 +558,7 @@ fn reviewing_a_contributors_pr_lists_forks_prs_and_starts_review_pr_in_the_main_
     // lazygit, which runs the repository's own commands, isn't opened there.
     let bin = server.home.join("bin/lazygit");
     std::fs::write(&bin, "#!/bin/sh\nsleep 30\n").unwrap();
-    std::fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    std::fs::set_permissions(&bin, switchboard_sys::fs::PermissionsExt::from_mode(0o755)).unwrap();
     server.ok(&["select-tab", "-t", &id]);
     client.wait_for("the review tab in front", |s| {
         s.iter().any(|l| l.contains("#7 Review PR Add a theme"))
@@ -741,7 +742,7 @@ fn working_on_a_github_issue_lists_its_open_issues_yours_first_and_opens_the_pic
             "https://github.com/acme/widgets.git",
         ],
     );
-    let repo = repo.canonicalize().unwrap();
+    let repo = repo.real_path().unwrap();
     let mut client = server.attach(120, 40);
     client.wait_text("$");
     server.ok(&["new-tab", "-c", repo.to_str().unwrap()]);
@@ -837,7 +838,7 @@ fn esc_in_the_issue_list_goes_back_to_the_repositories_then_to_m_p() {
             "https://github.com/acme/widgets.git",
         ],
     );
-    let repo = repo.canonicalize().unwrap();
+    let repo = repo.real_path().unwrap();
     let mut client = server.attach(120, 40);
     client.wait_text("$");
     server.ok(&["new-tab", "-c", repo.to_str().unwrap()]);
@@ -981,7 +982,7 @@ fn wt_alone_outside_a_repository_offers_the_tabs_repository_first() {
     let other = server.home.join("other");
     std::fs::create_dir_all(&other).unwrap();
     git(&other, &["init", "-q"]);
-    let other = other.canonicalize().unwrap();
+    let other = other.real_path().unwrap();
     std::fs::create_dir_all(&server.state).unwrap();
     std::fs::write(
         server.state.join("work-recent.json"),
@@ -1238,7 +1239,7 @@ fn wtpr_alone_lists_the_open_prs_yours_first_and_opens_the_one_picked_or_typed()
             "https://github.com/acme/widgets.git",
         ],
     );
-    let repo = repo.canonicalize().unwrap();
+    let repo = repo.real_path().unwrap();
     let mut client = server.attach(120, 40);
     client.wait_text("$");
     let asked = |number: u64| {

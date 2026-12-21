@@ -131,7 +131,7 @@ fn cache_file(asked: &Asked) -> Option<PathBuf> {
     Some(
         paths::cache_dir()
             .join("pr-image")
-            .join(format!("{}.json", key.replace('/', "%"))),
+            .join(format!("{}.json", crate::util::as_file_name(&key))),
     )
 }
 

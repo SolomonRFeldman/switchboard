@@ -682,10 +682,11 @@ mod tests {
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_directory_whose_name_is_not_utf8_is_sent_as_read() {
         use std::ffi::OsStr;
-        use std::os::unix::ffi::OsStrExt;
+        use switchboard_sys::ffi::OsStrExt;
 
         let cwd = PathBuf::from(OsStr::from_bytes(b"/tmp/odd\xffname"));
         let msg = ClientMsg::Command {

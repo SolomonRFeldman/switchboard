@@ -14,11 +14,11 @@
 //! and removed as the diff ends (`close`).
 
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
+use switchboard_sys::net::{UnixListener, UnixStream};
 
 use switchboard_plugin_api::{Offered, Wanted};
 

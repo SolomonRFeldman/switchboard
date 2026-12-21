@@ -7,12 +7,13 @@
 //! service whatever the test's environment holds.
 
 use crate::common;
+use switchboard_sys::RealPath as _;
 
 use std::io::Write;
-use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
+use switchboard_sys::net::{UnixListener, UnixStream};
 
 use common::{BIN, TempDir};
 use serde_json::Value;
@@ -112,8 +113,8 @@ fn the_demo_runs_on_made_up_data_and_cleans_up_after_itself() {
     // names it for the demo's home folder.
     let first_dir = tabs[0]["panes"][0]["cwd"].as_str().unwrap_or_default();
     assert_eq!(
-        std::fs::canonicalize(first_dir).ok(),
-        std::fs::canonicalize(d.home.join("code")).ok(),
+        switchboard_sys::canonicalize(first_dir).ok(),
+        switchboard_sys::canonicalize(d.home.join("code")).ok(),
         "{first_dir}"
     );
 
@@ -184,13 +185,13 @@ fn the_demo_runs_on_made_up_data_and_cleans_up_after_itself() {
     );
 
     // Nothing in its home leads out of it.
-    let home = d.home.canonicalize().unwrap();
+    let home = d.home.real_path().unwrap();
     assert_eq!(demo::links_out(&home, &home), Vec::<PathBuf>::new());
 
     let out = d.run(&["demo", "--clean"]);
     assert!(out.status.success());
     assert!(!d.home.exists());
-    assert!(std::os::unix::net::UnixStream::connect(demo::socket_of(&d.home)).is_err());
+    assert!(switchboard_sys::net::UnixStream::connect(demo::socket_of(&d.home)).is_err());
 }
 
 #[test]
@@ -275,7 +276,7 @@ fn a_demo_laid_out_by_an_older_layout_is_laid_out_again() {
 #[test]
 fn a_demo_home_that_is_a_link_is_refused() {
     let d = Demo::new();
-    std::os::unix::fs::symlink(d.dir.path().join("elsewhere"), &d.home).unwrap();
+    switchboard_sys::fs::symlink(d.dir.path().join("elsewhere"), &d.home).unwrap();
     let out = d.run(&["demo", "--detached"]);
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("is a link"));

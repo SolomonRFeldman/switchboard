@@ -105,14 +105,21 @@ fn show(viewer: &mut Viewer, id: u32) {
 }
 
 /// Where the hangup handler writes, to wake the view.
+#[cfg(unix)]
 static WAKE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
 
 /// Whether the workspace hung the pane up or ended it, for the screens
 /// that wait for a key rather than on the view's channel.
 static HUNG: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-extern "C" fn on_hangup(_signal: libc::c_int) {
+fn on_hangup(_signal: i32) {
     HUNG.store(true, std::sync::atomic::Ordering::SeqCst);
+    #[cfg(unix)]
+    wake();
+}
+
+#[cfg(unix)]
+fn wake() {
     let fd = WAKE.load(std::sync::atomic::Ordering::SeqCst);
     if fd >= 0 {
         // SAFETY: write is async-signal-safe, the byte a static.
@@ -126,6 +133,7 @@ extern "C" fn on_hangup(_signal: libc::c_int) {
 /// ending the view at once, so it closes its page in the views' Chrome
 /// (and Chrome, with the last) as M-Esc does: the end of a pipe that says
 /// so, read once the view waits.
+#[cfg(unix)]
 fn catch_hangup() -> Option<i32> {
     catch_signals();
     let mut fds = [0; 2];
@@ -139,20 +147,24 @@ fn catch_hangup() -> Option<i32> {
     Some(fds[0])
 }
 
+/// `catch_hangup` on Windows, which has no handler that could write to a
+/// pipe: `start_hangup` looks at `HUNG` instead.
+#[cfg(windows)]
+fn catch_hangup() -> Option<i32> {
+    catch_signals();
+    Some(0)
+}
+
 /// SIGHUP and SIGTERM caught as `HUNG` (and a byte on the pipe, once
 /// `catch_hangup` has made one), so the view ends as it chooses, with the
 /// terminal given back.
 fn catch_signals() {
-    // SAFETY: a handler that only stores to atomics and writes a byte.
-    unsafe {
-        for signal in [libc::SIGHUP, libc::SIGTERM] {
-            libc::signal(signal, on_hangup as *const () as libc::sighandler_t);
-        }
-    }
+    switchboard_sys::process::on_end(false, on_hangup);
 }
 
 /// Whether the terminal on `fd` is gone: its other end closed, as when
 /// the pane closes, where a read neither waits nor brings an event.
+#[cfg(unix)]
 fn terminal_gone(fd: i32) -> bool {
     let mut poll = libc::pollfd {
         fd,
@@ -162,6 +174,12 @@ fn terminal_gone(fd: i32) -> bool {
     // SAFETY: one pollfd, on the stack, and no wait.
     let ready = unsafe { libc::poll(&raw mut poll, 1, 0) };
     ready > 0 && poll.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0
+}
+
+/// On Windows a console that closes says so (`on_hangup`).
+#[cfg(windows)]
+fn terminal_gone(_fd: i32) -> bool {
+    false
 }
 
 /// How a screen that waits for a key ended.
@@ -174,6 +192,9 @@ enum Closed {
     /// What it waited for came.
     Ready,
 }
+
+/// The terminal's descriptor, stdin's.
+const STDIN: i32 = 0;
 
 /// How often a waiting screen looks for a hangup and for what it waits for.
 const LOOK: Duration = Duration::from_millis(250);
@@ -214,6 +235,7 @@ fn term_event(within: Duration) -> io::Result<Option<Event>> {
 }
 
 /// The hangup told to the view as it comes.
+#[cfg(unix)]
 fn start_hangup(fd: i32, tx: Sender<In>) {
     std::thread::spawn(move || {
         let mut byte = 0u8;
@@ -222,6 +244,16 @@ fn start_hangup(fd: i32, tx: Sender<In>) {
         if read == 1 {
             let _ = tx.send(In::Hangup);
         }
+    });
+}
+
+#[cfg(windows)]
+fn start_hangup(_fd: i32, tx: Sender<In>) {
+    std::thread::spawn(move || {
+        while !HUNG.load(std::sync::atomic::Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let _ = tx.send(In::Hangup);
     });
 }
 
@@ -876,7 +908,7 @@ fn say_and_wait(words: &str) -> ExitCode {
     );
     let _ = out.flush();
     catch_signals();
-    wait_to_close(libc::STDIN_FILENO, || false, term_event);
+    wait_to_close(STDIN, || false, term_event);
     ExitCode::FAILURE
 }
 
@@ -903,7 +935,7 @@ fn wait_for_graphics() -> bool {
         asked = Instant::now();
         graphics::apps_draw()
     };
-    wait_to_close(libc::STDIN_FILENO, attached, term_event) == Closed::Ready
+    wait_to_close(STDIN, attached, term_event) == Closed::Ready
 }
 
 /// What the view says once Chrome's connection has closed.
@@ -1256,6 +1288,7 @@ fn start_input(tx: Sender<In>) {
 }
 
 #[cfg(test)]
+#[cfg(unix)]
 mod tests {
     use super::*;
     use crate::browser::header::Button;

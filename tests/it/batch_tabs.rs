@@ -6,6 +6,7 @@
 //! arguments) in the repository.
 
 use crate::common;
+use switchboard_sys::RealPath as _;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -163,7 +164,7 @@ fn shape_batch_runs_shape_in_a_tab_per_item_which_names_it_and_starts_claude_the
     };
     let mut lines: Vec<&str> = ran.lines().collect();
     lines.sort();
-    let at = repo.canonicalize().unwrap();
+    let at = repo.real_path().unwrap();
     assert_eq!(
         lines,
         vec![

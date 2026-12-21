@@ -87,6 +87,7 @@ pub enum PhoneEvent {
 /// before it is killed, and how long the one started in its place has to
 /// be running (not stopped after writing its lock) before it counts as
 /// started; the screen says so when it isn't.
+#[cfg_attr(windows, allow(dead_code))]
 const STOPPING: Duration = Duration::from_secs(10);
 const STARTING: Duration = Duration::from_secs(15);
 
@@ -325,6 +326,7 @@ impl Phone {
     /// `STOPPING`, so its port and lock are free), its pane runs it again
     /// from this one. One outside its tab, or with Settings' "Phone app"
     /// off, is left as it is.
+    #[cfg_attr(windows, allow(dead_code))]
     pub(crate) fn after_upgrade(ctx: &mut dyn Ctx) {
         if !settings::is_on(Key::PHONE) {
             return;
@@ -344,15 +346,13 @@ impl Phone {
         let tx = ctx.to::<Phone>();
         let old = app.pid;
         tokio::spawn(async move {
-            let pid = old as libc::pid_t;
-            // SAFETY: a signal to the process the lock names, alive as
-            // just checked.
-            unsafe { libc::kill(pid, libc::SIGTERM) };
+            // The process the lock names, alive as just checked.
+            switchboard_sys::process::terminate(old);
             let deadline = tokio::time::Instant::now() + STOPPING;
             while util::is_alive(old) {
                 if tokio::time::Instant::now() >= deadline {
-                    // SAFETY: as above; it didn't stop when asked.
-                    unsafe { libc::kill(pid, libc::SIGKILL) };
+                    // It didn't stop when asked.
+                    switchboard_sys::process::kill(old);
                 }
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
@@ -362,6 +362,7 @@ impl Phone {
 
     /// The pane of a tab marked as the phone app's whose program, or one in
     /// front in it, is `pid`.
+    #[cfg_attr(windows, allow(dead_code))]
     fn app_pane(ctx: &dyn Ctx, pid: i64) -> Option<PaneId> {
         let pid = u32::try_from(pid).ok()?;
         ctx.panes()

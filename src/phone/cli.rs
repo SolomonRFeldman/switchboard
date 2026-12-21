@@ -27,6 +27,7 @@
 
 use crate::settings::Key;
 use std::process::ExitCode;
+use switchboard_sys::RealPath as _;
 
 use serde_json::Value;
 
@@ -54,7 +55,7 @@ pub(crate) struct Running {
 /// a build installed over the same path reads as another, which its
 /// version alone wouldn't say of two builds of one commit.
 pub(crate) fn build_of_self() -> String {
-    let Ok(exe) = std::env::current_exe().and_then(|p| p.canonicalize()) else {
+    let Ok(exe) = std::env::current_exe().and_then(|p| p.real_path()) else {
         return String::new();
     };
     let modified = std::fs::metadata(&exe)
@@ -102,6 +103,9 @@ pub(crate) fn status_words() -> String {
 /// The command its tab runs: `phone run` from this binary, then the shell,
 /// so the tab stays once it ends, showing why.
 pub(crate) fn tab_command() -> Vec<String> {
+    if cfg!(windows) {
+        return worktree::tab_command(&worktree::self_command("phone run"), "phone", &[]);
+    }
     let shell = worktree::work_shell();
     let line = format!(
         "{} ; exec {} -i",
@@ -163,8 +167,8 @@ fn start() -> Result<String, String> {
 
 fn stop() -> Result<String, String> {
     let pid = running().ok_or("the phone app is not running")?;
-    // SAFETY: a signal to the process the lock names, alive as just checked.
-    unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) };
+    // The process the lock names, alive as just checked.
+    switchboard_sys::process::terminate(pid);
     Ok(format!("Stopping the phone app (process {pid})."))
 }
 
@@ -204,8 +208,13 @@ fn run() -> ExitCode {
         }
     };
     let code = runtime.block_on(async {
+        // On Windows it is ended without being asked.
+        #[cfg(windows)]
+        let stopped = std::future::pending::<()>();
+        #[cfg(unix)]
         let mut term =
             tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
+        #[cfg(unix)]
         let stopped = async {
             match term.as_mut() {
                 Some(t) => {

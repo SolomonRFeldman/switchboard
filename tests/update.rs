@@ -11,19 +11,22 @@
 //! is a binary of its own, apart from tests/it, whose other tests' threads a
 //! change to the environment would race.
 
+// Its stand-ins and panes are Unix's programs; tests/windows.rs tests a
+// server of its own on Windows.
+#![cfg(unix)]
 #![cfg(feature = "net")]
 
 mod common;
 
 use std::collections::HashMap;
 use std::io::Write;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
+use switchboard_sys::fs::PermissionsExt;
 
 use common::http::{self, Reply, Service};
 use common::stand_in;
@@ -351,7 +354,7 @@ fn the_binary_is_switchboard_under_any_name_but_a_commands() {
     }
     // A link named after a command still runs that command.
     let link = dir.path().join("skill-path");
-    std::os::unix::fs::symlink(BIN, &link).unwrap();
+    switchboard_sys::fs::symlink(BIN, &link).unwrap();
     let out = Command::new(&link).arg("--help").output().unwrap();
     let said = format!(
         "{}{}",

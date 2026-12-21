@@ -636,6 +636,7 @@ pub fn frame_update(id: u32, at: (u32, u32), size: (u32, u32), pixels: Pixels) -
 /// terminal to read and remove (`t=s`): its name, or `None` when it
 /// couldn't be made. The name is the server's own, never one a pane gives,
 /// so no program can have the terminal read memory of its choosing.
+#[cfg(unix)]
 pub fn shared_memory(bytes: &[u8]) -> Option<String> {
     use std::sync::atomic::{AtomicU32, Ordering};
     static NEXT: AtomicU32 = AtomicU32::new(0);
@@ -689,6 +690,7 @@ pub fn shared_memory(bytes: &[u8]) -> Option<String> {
 
 /// Whether shared memory `shared_memory` made is still there: a terminal
 /// removes it once it has read it.
+#[cfg(unix)]
 pub fn shared_memory_unread(name: &str) -> bool {
     let Ok(c_name) = std::ffi::CString::new(name) else {
         return false;
@@ -705,6 +707,7 @@ pub fn shared_memory_unread(name: &str) -> bool {
 }
 
 /// Shared memory `shared_memory` made removed, where no terminal read it.
+#[cfg(unix)]
 pub fn shared_memory_remove(name: &str) {
     if let Ok(c_name) = std::ffi::CString::new(name) {
         // SAFETY: a name of the server's own.
@@ -713,6 +716,20 @@ pub fn shared_memory_remove(name: &str) {
         }
     }
 }
+
+/// None on Windows, whose terminals read none: a frame's pixels go inline.
+#[cfg(windows)]
+pub fn shared_memory(_bytes: &[u8]) -> Option<String> {
+    None
+}
+
+#[cfg(windows)]
+pub fn shared_memory_unread(_name: &str) -> bool {
+    false
+}
+
+#[cfg(windows)]
+pub fn shared_memory_remove(_name: &str) {}
 
 /// The images one terminal holds, by id, each with its key: a client's
 /// (in its `compose::Screen`), or a view's in its pane (src/views/pictures.rs).
@@ -984,6 +1001,7 @@ mod tests {
         assert!(out.contains("z=-1,C=1"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_frame_s_pixels_in_shared_memory_read_back_as_a_terminal_reads_them() {
         let pixels: Vec<u8> = (0..3000u32).map(|i| (i % 251) as u8).collect();

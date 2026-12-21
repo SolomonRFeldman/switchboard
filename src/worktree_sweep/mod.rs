@@ -40,6 +40,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
+use switchboard_sys::RealPath as _;
 
 use crate::util;
 use crate::worktree::git_safe;
@@ -339,7 +340,7 @@ pub fn last_used(tree: &Path) -> Option<SystemTime> {
 
 /// A path as the file system has it, links resolved, else as given.
 fn real(path: &Path) -> PathBuf {
-    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+    path.real_path().unwrap_or_else(|_| path.to_path_buf())
 }
 
 /// The worktrees of `ask.main` to remove, by the rules above, at `now`.
@@ -524,7 +525,7 @@ mod tests {
         run(&main, &["add", "a.txt", ".gitignore"]);
         run(&main, &["commit", "-q", "-m", "start"]);
         run(&main, &["push", "-q", "origin", "main"]);
-        let main = main.canonicalize().unwrap();
+        let main = main.real_path().unwrap();
         Repo { _dir: dir, main }
     }
 
@@ -615,14 +616,14 @@ mod tests {
         )
         .unwrap();
         std::fs::write(built.join("target/debug/app"), "bin").unwrap();
-        std::os::unix::fs::symlink(repo.main.join("a.txt"), built.join("linked.local")).unwrap();
+        switchboard_sys::fs::symlink(repo.main.join("a.txt"), built.join("linked.local")).unwrap();
         // Not landed: a file of its own git ignores.
         let local = worktree(&repo, "local");
         std::fs::write(local.join("data.local"), "rows").unwrap();
         // Not landed: the main clone's copy is a link to this one.
         let only = worktree(&repo, "only");
         std::fs::write(only.join("env.local"), "secret").unwrap();
-        std::os::unix::fs::symlink(only.join("env.local"), repo.main.join("env.local")).unwrap();
+        switchboard_sys::fs::symlink(only.join("env.local"), repo.main.join("env.local")).unwrap();
         // Not landed: a folder named like a build's, with no cache mark.
         let data = worktree(&repo, "data");
         std::fs::create_dir_all(data.join("target")).unwrap();

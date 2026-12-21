@@ -156,7 +156,7 @@ fn in_switchboard_a_change_to_the_code_is_built_and_the_workspace_restarted_once
     let r = Repo::new();
     r.as_switchboard();
     // Switchboard's own list only at ~/switchboard, by its real path.
-    std::os::unix::fs::symlink(&r.repo, r.home.join("switchboard")).unwrap();
+    switchboard_sys::fs::symlink(&r.repo, r.home.join("switchboard")).unwrap();
     let start = r.commit(&[("Cargo.toml", SWITCHBOARD_TOML), ("README.md", "a")]);
     r.commit(&[
         ("src/sidebar/model.rs", "1"),
@@ -327,7 +327,7 @@ fn apply_builds_your_switchboard_clone_only_while_its_commits_and_files_are_your
     git(&r.repo, &["config", "user.email", "t@e"]);
     r.as_switchboard();
     // Built without trusted-dirs only at ~/switchboard, by its real path.
-    std::os::unix::fs::symlink(&r.repo, r.home.join("switchboard")).unwrap();
+    switchboard_sys::fs::symlink(&r.repo, r.home.join("switchboard")).unwrap();
     r.commit(&[("README.md", "mine\n")]);
     let install = || {
         let out = Command::new(BIN)

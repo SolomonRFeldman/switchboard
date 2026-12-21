@@ -70,12 +70,13 @@
 use std::collections::HashSet;
 use std::fs;
 use std::io::{self, Write};
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt, symlink};
-use std::os::unix::net::UnixStream;
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
+use switchboard_sys::RealPath as _;
+use switchboard_sys::fs::{DirBuilderExt, PermissionsExt, symlink};
+use switchboard_sys::net::UnixStream;
+use switchboard_sys::process::CommandExt;
 
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Map, Value, json};
@@ -266,7 +267,7 @@ fn usage() {
 /// of the SHA-1 of its path, as the script named it.
 pub fn home_of(root: &Path, wt: &Path) -> PathBuf {
     use sha1::{Digest, Sha1};
-    use std::os::unix::ffi::OsStrExt;
+    use switchboard_sys::ffi::OsStrExt;
     let hash = Sha1::digest(wt.as_os_str().as_bytes());
     let hex: String = hash.iter().take(4).map(|b| format!("{b:02x}")).collect();
     root.join(format!("sb-{hex}"))
@@ -291,7 +292,7 @@ fn start(mode: Mode, target: Option<&Path>) -> Result<ExitCode> {
             anyhow!("not in a git repository: run it in a Switchboard worktree, or name one")
         })?;
     let wt = PathBuf::from(top)
-        .canonicalize()
+        .real_path()
         .context("the worktree can't be read")?;
     if !crate::dev::is_switchboard_clone(&wt) {
         bail!("{} isn't a Switchboard clone", wt.display());
@@ -414,15 +415,11 @@ fn build(wt: &Path) -> Result<PathBuf> {
 /// (`platform::rustup_dirs`) that has one, since a terminal outside
 /// Switchboard may have neither on its PATH.
 fn find_cargo(path: &str, rustup_dirs: &[PathBuf]) -> Option<PathBuf> {
-    path.split(':')
-        .filter(|dir| !dir.is_empty())
-        .map(PathBuf::from)
+    std::env::split_paths(path)
+        .filter(|dir| !dir.as_os_str().is_empty())
         .chain(rustup_dirs.iter().cloned())
-        .map(|dir| dir.join("cargo"))
-        .find(|candidate| {
-            fs::metadata(candidate)
-                .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
-        })
+        .flat_map(|dir| switchboard_sys::program_names(&dir, "cargo"))
+        .find(|candidate| switchboard_sys::is_program(candidate))
 }
 
 /// The `switchboard` executable cargo's JSON messages say it built.
@@ -486,18 +483,7 @@ fn start_detached(env: &Env, bin: &Path, home: &Path, wt: &Path) -> Result<()> {
         .stdout(log.try_clone()?)
         .stderr(log);
     env.apply(&mut command);
-    // SAFETY: setsid is async-signal-safe, so it may run between fork and
-    // exec; it fails only for a process group leader, which a child just
-    // forked is not. A session of its own keeps the server from being hung
-    // up with the terminal that started it, as socket.rs's start_server does.
-    unsafe {
-        command.pre_exec(|| {
-            if libc::setsid() == -1 {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
+    switchboard_sys::process::detach(&mut command);
     command.spawn().context("couldn't start its server")?;
     let deadline = Instant::now() + Duration::from_secs(10);
     while UnixStream::connect(&socket).is_err() {
@@ -636,14 +622,15 @@ pub fn try_path(real: &Path, home: &Path, path: &str) -> String {
     let own = home.join(".local/bin");
     let mut parts = vec![own.to_string_lossy().into_owned()];
     let real_text = real.to_string_lossy();
-    for part in path.split(':').filter(|p| !p.is_empty()) {
+    let separator = if cfg!(windows) { ';' } else { ':' };
+    for part in path.split(separator).filter(|p| !p.is_empty()) {
         // Written with a ~ (as /etc/paths.d can give it), which is yours.
         let mut part = match part.strip_prefix("~/") {
             Some(rest) => format!("{real_text}/{rest}"),
             None => part.to_string(),
         };
         if let Some(rest) = part.strip_prefix(real_text.as_ref())
-            && (rest.is_empty() || rest.starts_with('/'))
+            && (rest.is_empty() || rest.starts_with(std::path::is_separator))
         {
             let moved = format!("{}{rest}", home.display());
             if Path::new(&moved).exists() {
@@ -654,7 +641,7 @@ pub fn try_path(real: &Path, home: &Path, path: &str) -> String {
             parts.push(part);
         }
     }
-    parts.join(":")
+    parts.join(&separator.to_string())
 }
 
 // ── The home ────────────────────────────────────────────────────────────────
@@ -771,7 +758,7 @@ impl Try {
     /// where they now copy or leave a thing out. A link into the worktree is
     /// the try's own and kept.
     fn drop_old_links(&self) {
-        let wt_real = self.wt.canonicalize().unwrap_or_else(|_| self.wt.clone());
+        let wt_real = self.wt.real_path().unwrap_or_else(|_| self.wt.clone());
         for dir in [
             "",
             ".config",
@@ -808,7 +795,7 @@ impl Try {
         let Ok(target) = fs::read_link(entry) else {
             return false;
         };
-        let resolved = entry.canonicalize().ok();
+        let resolved = entry.real_path().ok();
         if resolved
             .as_deref()
             .and_then(Path::file_name)
@@ -836,8 +823,8 @@ impl Try {
     /// of your own is read as it is.
     fn startup_files(&self, notes: &mut Vec<String>) {
         let (real, home) = (&self.real, &self.home);
-        let home_real = home.canonicalize().unwrap_or_else(|_| home.clone());
-        let wt_real = self.wt.canonicalize().unwrap_or_else(|_| self.wt.clone());
+        let home_real = home.real_path().unwrap_or_else(|_| home.clone());
+        let wt_real = self.wt.real_path().unwrap_or_else(|_| self.wt.clone());
         let ending = startup_ending(real, &home_real, &wt_real);
         for file in STARTUP {
             let path = home.join(file);
@@ -871,10 +858,10 @@ impl Try {
     /// copy of what it names, the try's own files kept as they are.
     fn own_files(&self) -> Result<()> {
         let dest = self.home.join(".config/switchboard");
-        let wt_real = self.wt.canonicalize().unwrap_or_else(|_| self.wt.clone());
+        let wt_real = self.wt.real_path().unwrap_or_else(|_| self.wt.clone());
         if crate::setup::exists(&dest) {
             for entry in walk_links(&dest, &dest.join("sidebar-plugins")) {
-                let Ok(target) = entry.canonicalize() else {
+                let Ok(target) = entry.real_path() else {
                     continue;
                 };
                 if !target.starts_with(&self.real) || target.starts_with(&wt_real) {
@@ -911,7 +898,7 @@ impl Try {
         // the clone, which is under the `~/.local/share` it links, and
         // pushes nothing.
         let from_repo = crate::files::dir().filter(|_| paths::home() == self.real);
-        match from_repo.clone().unwrap_or(local.clone()).canonicalize() {
+        match from_repo.clone().unwrap_or(local.clone()).real_path() {
             Ok(source) => copy_own(&source, staged, true, false)?,
             Err(_) => fs::create_dir_all(staged)?,
         }
@@ -927,7 +914,7 @@ impl Try {
                         fs::copy(local.join(name), &to)?;
                     }
                     Ok(m) if m.is_dir() => {
-                        let source = local.join(name).canonicalize()?;
+                        let source = local.join(name).real_path()?;
                         copy_own(&source, &to, false, *name == "sidebar-plugins")?;
                     }
                     _ => {}
@@ -1122,7 +1109,7 @@ fn copy_follow(source: &Path, dest: &Path, within: &mut HashSet<PathBuf>) -> Res
     if meta.is_file() {
         fs::copy(source, dest).with_context(|| format!("{}", source.display()))?;
     } else if meta.is_dir() {
-        let real = source.canonicalize()?;
+        let real = source.real_path()?;
         if !within.insert(real.clone()) {
             return Ok(());
         }
@@ -1153,7 +1140,7 @@ fn copy_own(source: &Path, dest: &Path, top: bool, plugins: bool) -> Result<()> 
         let in_plugins = plugins || (top && name == "sidebar-plugins");
         let meta = entry.symlink_metadata()?;
         if meta.file_type().is_symlink() {
-            let Ok(target) = entry.canonicalize() else {
+            let Ok(target) = entry.real_path() else {
                 continue;
             };
             if in_plugins {
@@ -1274,7 +1261,7 @@ fn resolve_gone(path: &Path) -> PathBuf {
             _ => break,
         }
     }
-    let mut out = at.canonicalize().unwrap_or(at);
+    let mut out = at.real_path().unwrap_or(at);
     for name in rest.into_iter().rev() {
         out.push(name);
     }
@@ -1302,10 +1289,8 @@ fn claim_home(home: &Path) -> Result<()> {
 
 /// Whether a path is a folder of yours itself, not a link to one.
 fn is_own_folder(dir: &Path) -> bool {
-    // SAFETY: geteuid only reads the process's user id.
-    let me = unsafe { libc::geteuid() };
     dir.symlink_metadata()
-        .is_ok_and(|m| m.is_dir() && m.uid() == me)
+        .is_ok_and(|m| m.is_dir() && switchboard_sys::is_yours(&m))
 }
 
 /// Whether a folder in the root is one of your tries' homes: `sb-` and eight
@@ -1360,7 +1345,7 @@ mod tests {
             ));
             let _ = fs::remove_dir_all(&dir);
             fs::create_dir_all(&dir).unwrap();
-            Temp(dir.canonicalize().unwrap())
+            Temp(dir.real_path().unwrap())
         }
     }
 
@@ -1375,6 +1360,7 @@ mod tests {
         fs::write(path, text).unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_home_that_is_a_link_is_refused() {
         let t = Temp::new("claim");
@@ -1425,6 +1411,7 @@ mod tests {
         assert_eq!(settings["github"], json!(false), "yours are kept");
     }
 
+    #[cfg(unix)]
     #[test]
     fn its_environment_leaves_out_your_paths_and_the_session_it_came_from() {
         let env = Env::new(
@@ -1479,6 +1466,7 @@ mod tests {
         assert!(prefix.ends_with("HOME=/tmp/sb-1 PATH=/tmp/sb-1/.local/bin:/home/me/.cargo/bin:/usr/bin:/home/me/go/bin SWITCHBOARD_CHECKOUT=/code/wt /tmp/sb-1/.local/bin/switchboard"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_folder_the_try_has_is_its_own_on_the_path() {
         let t = Temp::new("path");
@@ -1499,6 +1487,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn cargo_is_the_first_on_the_path_else_in_rustups_folders_in_order() {
         let t = Temp::new("cargo");
@@ -1541,6 +1530,7 @@ mod tests {
         assert_eq!(built_binary(""), None);
     }
 
+    #[cfg(unix)]
     /// A real home with something of each kind, and a worktree.
     fn a_real_home(t: &Temp) -> (PathBuf, PathBuf, PathBuf) {
         let real = t.0.join("real");
@@ -1606,10 +1596,12 @@ mod tests {
         (real, wt, t.0.join("target/switchboard"))
     }
 
+    #[cfg(unix)]
     fn link_to(path: &Path) -> Option<PathBuf> {
         fs::read_link(path).ok()
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_home_links_what_is_yours_and_copies_what_switchboard_writes() {
         let t = Temp::new("layout");
@@ -1698,6 +1690,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_startup_ending_moves_a_path_into_the_try_and_drops_one_into_yours() {
         if util::which("sh").is_none() {

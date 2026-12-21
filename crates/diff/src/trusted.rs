@@ -36,13 +36,13 @@ pub fn file() -> PathBuf {
 pub fn repository(top: &Path) -> Option<PathBuf> {
     let common = sdk::git(top, &["rev-parse", "--git-common-dir"])
         .ok()
-        .and_then(|dir| std::fs::canonicalize(top.join(dir)).ok());
+        .and_then(|dir| switchboard_sys::canonicalize(top.join(dir)).ok());
     match common {
         Some(dir) if dir.file_name().is_some_and(|n| n == ".git") => {
             dir.parent().map(Path::to_path_buf)
         }
         Some(dir) => Some(dir),
-        None => std::fs::canonicalize(top).ok(),
+        None => switchboard_sys::canonicalize(top).ok(),
     }
 }
 
@@ -128,9 +128,10 @@ pub fn branch_yours(top: &Path) -> Result<(), String> {
     // its commits carry, as `trust::is_untrusted` has it.
     let review = sdk::home_join(".cache/switchboard/pr-review");
     let in_review = |p: &Path| {
-        p.starts_with(&review) || std::fs::canonicalize(&review).is_ok_and(|r| p.starts_with(r))
+        p.starts_with(&review)
+            || switchboard_sys::canonicalize(&review).is_ok_and(|r| p.starts_with(r))
     };
-    let real = std::fs::canonicalize(top).unwrap_or_else(|_| top.to_path_buf());
+    let real = switchboard_sys::canonicalize(top).unwrap_or_else(|_| top.to_path_buf());
     let marked = git(&["config", "--type=bool", "--get", "switchboard.untrusted"])
         .is_some_and(|v| v == "true");
     if in_review(top) || in_review(&real) || marked {
@@ -269,7 +270,7 @@ mod tests {
         keep(&top).unwrap();
         keep(&top).unwrap();
         assert!(listed(&top));
-        let real = std::fs::canonicalize(&top).unwrap();
+        let real = switchboard_sys::canonicalize(&top).unwrap();
         let lines = util::read_text(file()).unwrap();
         assert_eq!(
             lines.lines().filter(|l| Path::new(l) == real).count(),

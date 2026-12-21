@@ -12,6 +12,7 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use switchboard_sys::RealPath as _;
 
 use crate::settings::{self, Key};
 
@@ -59,7 +60,7 @@ fn resolved(dir: &Path) -> Result<PathBuf, String> {
     let mut missing = Vec::new();
     let mut at = dir;
     loop {
-        if let Ok(real) = at.canonicalize() {
+        if let Ok(real) = at.real_path() {
             return Ok(missing.iter().rev().fold(real, |p, name| p.join(name)));
         }
         match (at.parent(), at.file_name()) {
@@ -107,7 +108,7 @@ pub fn main(args: Vec<String>) -> ExitCode {
             // map holds unless that PR is named, and only below the folder
             // Claude works in, so the command's permission writes nowhere
             // else.
-            let Ok(cwd) = std::env::current_dir().and_then(|c| c.canonicalize()) else {
+            let Ok(cwd) = std::env::current_dir().and_then(|c| c.real_path()) else {
                 eprintln!("switchboard behavior-map: couldn't read the current folder");
                 return ExitCode::FAILURE;
             };

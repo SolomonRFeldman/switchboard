@@ -7,10 +7,11 @@ use std::env;
 use std::ffi::OsStr;
 use std::fs;
 use std::io;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
+use switchboard_sys::RealPath as _;
+use switchboard_sys::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 
 use anyhow::{Result, anyhow};
 use serde_json::Value;
@@ -103,8 +104,32 @@ pub fn tilde(path: impl AsRef<Path>) -> String {
     };
     match rest {
         Some(rest) if rest.as_os_str().is_empty() => "~".into(),
+        // As `~` paths are written everywhere, on Windows too.
+        Some(rest) if cfg!(windows) => format!("~/{}", rest.display()).replace('\\', "/"),
         Some(rest) => format!("~/{}", rest.display()),
         None => path.display().to_string(),
+    }
+}
+
+/// A path as text with `/` between its parts on every platform, for code
+/// that looks for a folder in it, or keeps it relative in a file.
+pub fn slashed(path: impl AsRef<Path>) -> String {
+    let text = path.as_ref().to_string_lossy();
+    if cfg!(windows) {
+        text.replace('\\', "/")
+    } else {
+        text.into_owned()
+    }
+}
+
+/// A path (or a name with `/` in it) as one file's name, each separator a
+/// `%`. On Windows its `\\` and the `:` after a drive too: a name starting
+/// `C:` is a path on that drive, wherever it is joined to.
+pub fn as_file_name(text: &str) -> String {
+    if cfg!(windows) {
+        text.replace(['/', '\\', ':'], "%")
+    } else {
+        text.replace('/', "%")
     }
 }
 
@@ -118,7 +143,7 @@ fn real_home(home: &Path) -> Option<&'static Path> {
         return *real;
     }
     let real = home
-        .canonicalize()
+        .real_path()
         .ok()
         .filter(|r| r != home)
         .map(|r| &*Box::leak(r.into_boxed_path()));
@@ -141,20 +166,22 @@ pub fn now_secs() -> i64 {
 
 /// The command's path on `PATH`, if it is there and executable.
 pub fn which(command: &str) -> Option<PathBuf> {
-    if command.contains('/') {
+    if command.contains(std::path::is_separator) {
         let p = PathBuf::from(command);
-        return is_executable(&p).then_some(p);
+        return switchboard_sys::is_program(&p).then_some(p);
     }
     let path = std::env::var_os("PATH")?;
     std::env::split_paths(&path)
-        .map(|dir| dir.join(command))
-        .find(|p| is_executable(p))
+        .flat_map(|dir| switchboard_sys::program_names(&dir, command))
+        .find(|p| switchboard_sys::is_program(p))
 }
 
-fn is_executable(path: &Path) -> bool {
-    fs::metadata(path)
-        .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-        .unwrap_or(false)
+/// What to start for a program by its name: on Windows the file found on the
+/// PATH, since only an `.exe` is found there by the name alone and npm
+/// installs a program as a `.cmd`; elsewhere the name.
+pub fn program(name: &str) -> PathBuf {
+    let found = if cfg!(windows) { which(name) } else { None };
+    found.unwrap_or_else(|| PathBuf::from(name))
 }
 
 /// The whole output of a command that must succeed, its stdin closed.
@@ -225,7 +252,8 @@ pub fn real_entry(path: &Path) -> PathBuf {
             } else {
                 dir
             };
-            fs::canonicalize(dir).map_or_else(|_| path.to_path_buf(), |dir| dir.join(name))
+            switchboard_sys::canonicalize(dir)
+                .map_or_else(|_| path.to_path_buf(), |dir| dir.join(name))
         }
         _ => path.to_path_buf(),
     }
@@ -239,7 +267,7 @@ pub fn write_atomic_with_mode(
     mode: u32,
 ) -> io::Result<()> {
     use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
+    use switchboard_sys::fs::OpenOptionsExt;
     let path = path.as_ref();
     if let Some(dir) = path.parent() {
         make_dirs(dir)?;
@@ -389,29 +417,18 @@ pub fn github_remote(url: &str) -> Option<(String, String)> {
 /// build made open to other users is tightened. A link, or someone else's
 /// folder, is left as it is.
 pub fn make_private(dirs: &[PathBuf]) {
-    // SAFETY: geteuid only reads the process's user id.
-    let me = unsafe { libc::geteuid() };
     for dir in dirs {
         let Ok(meta) = dir.symlink_metadata() else {
             let _ = make_dirs(dir);
             continue;
         };
-        if meta.is_dir() && meta.uid() == me && meta.mode() & 0o077 != 0 {
+        if meta.is_dir() && switchboard_sys::is_yours(&meta) && meta.mode() & 0o077 != 0 {
             let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
         }
     }
 }
 
-/// Whether a process is running: `kill(pid, 0)`, EPERM counting as running,
-/// since it is there but someone else's.
-pub fn is_alive(pid: i64) -> bool {
-    if pid <= 0 || pid > i32::MAX as i64 {
-        return false;
-    }
-    // SAFETY: signal 0 only checks that the process exists.
-    let r = unsafe { libc::kill(pid as libc::pid_t, 0) };
-    r == 0 || io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
-}
+pub use switchboard_sys::process::is_alive;
 
 /// A command's stdout, as `execFileSync(command, args, { encoding: "utf8" })`
 /// gives it: an error, carrying the first line of stderr, when it can't start
@@ -464,8 +481,9 @@ pub fn json_pretty(value: &impl serde::Serialize) -> String {
 /// `~/.local/bin`, which the PATH of a program the server starts may leave out.
 pub fn claude_command() -> Option<PathBuf> {
     which("claude").or_else(|| {
-        let installed = home_join(".local/bin/claude");
-        is_executable(&installed).then_some(installed)
+        switchboard_sys::program_names(&home_join(".local/bin"), "claude")
+            .into_iter()
+            .find(|p| switchboard_sys::is_program(p))
     })
 }
 
@@ -618,5 +636,22 @@ pub fn js_string(value: &Value) -> String {
             })
             .unwrap_or_else(|| n.to_string()),
         other => other.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_path_made_a_file_s_name_stays_in_the_folder_it_is_joined_to() {
+        assert_eq!(as_file_name("/a/b.git"), "%a%b.git");
+        #[cfg(windows)]
+        {
+            let name = as_file_name(r"C:\a/b.git");
+            assert_eq!(name, "C%%a%b.git");
+            let in_state = Path::new(r"D:\state").join(name);
+            assert_eq!(in_state.parent(), Some(Path::new(r"D:\state")));
+        }
     }
 }

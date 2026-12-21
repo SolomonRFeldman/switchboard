@@ -1461,7 +1461,7 @@ fn the_palette_clears_the_image_cache_after_a_yes() {
 /// a port nothing listens on.
 #[cfg(target_os = "linux")]
 fn dump_ticket(home: &Path, out: &Path) -> std::process::Output {
-    use std::os::unix::process::CommandExt;
+    use switchboard_sys::process::CommandExt;
     let bin = home.join("empty-bin");
     std::fs::create_dir_all(&bin).unwrap();
     let mut cmd = Command::new(BIN);

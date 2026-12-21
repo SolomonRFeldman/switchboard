@@ -23,7 +23,7 @@ struct Tmp(PathBuf);
 
 impl Tmp {
     fn new(name: &str) -> Tmp {
-        let dir = PathBuf::from(format!("/tmp/sbd-{name}-{}", std::process::id()));
+        let dir = root().join(format!("sbd-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("home")).unwrap();
         Tmp(dir)
@@ -40,6 +40,26 @@ impl Drop for Tmp {
     }
 }
 
+/// Where the test's folder goes: `/tmp`, short enough for a socket's path
+/// on macOS, or on Windows, which has none, its folder for temporary files.
+fn root() -> PathBuf {
+    if cfg!(windows) {
+        std::env::temp_dir()
+    } else {
+        "/tmp".into()
+    }
+}
+
+/// Where the programs it runs are: the system's own folders, or on Windows,
+/// where git is wherever it was installed, this process's.
+fn path() -> String {
+    if cfg!(windows) {
+        std::env::var("PATH").unwrap()
+    } else {
+        "/usr/bin:/bin".into()
+    }
+}
+
 /// The environment of everything the test runs: the home made for it, the
 /// system's own programs on the PATH (git among them), no workspace to
 /// reach, and settings that turn off everything the diff would ask Claude
@@ -52,7 +72,12 @@ fn env(home: &Path) -> Vec<(&'static str, String)> {
     }
     vec![
         ("HOME", home.to_string_lossy().into_owned()),
-        ("PATH", "/usr/bin:/bin".into()),
+        ("PATH", path()),
+        // Windows finds its own parts, sockets among them, by it.
+        (
+            "SystemRoot",
+            std::env::var("SystemRoot").unwrap_or_default(),
+        ),
         (
             "SWITCHBOARD_DIFF_SETTINGS",
             settings.to_string_lossy().into_owned(),
@@ -83,10 +108,13 @@ fn repository(tmp: &Tmp) -> PathBuf {
 }
 
 /// What sets a terminal's mouse pointer to a shape, by its CSS name.
+#[cfg(unix)]
 fn pointer(name: &str) -> String {
     format!("\x1b]22;{name}\x1b\\")
 }
 
+// A pseudo-console keeps the pointer's sequence to itself.
+#[cfg(unix)]
 #[test]
 fn alone_it_sets_the_pointer_in_a_terminal_that_takes_it_and_puts_the_beam_back() {
     let tmp = Tmp::new("pointer");
@@ -118,7 +146,7 @@ fn it_shows_a_branch_s_changes_in_a_terminal_with_no_server() {
 
     // A cache folder left open to other users is tightened as it starts.
     {
-        use std::os::unix::fs::PermissionsExt;
+        use switchboard_sys::fs::PermissionsExt;
         let cache = home.join(".cache/switchboard-diff");
         std::fs::create_dir_all(&cache).unwrap();
         std::fs::set_permissions(&cache, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -145,7 +173,7 @@ fn it_shows_a_branch_s_changes_in_a_terminal_with_no_server() {
     // Its folders are its owner's alone, so what a story says of the
     // repository is no other user's to read.
     for own in [".cache/switchboard-diff", ".local/state/switchboard-diff"] {
-        use std::os::unix::fs::PermissionsExt;
+        use switchboard_sys::fs::PermissionsExt;
         let mode = std::fs::metadata(home.join(own))
             .unwrap()
             .permissions()
@@ -200,6 +228,7 @@ fn of_the_workspace_s_crates_it_depends_on_the_api_the_drawing_the_highlighting_
         [
             "switchboard-highlight",
             "switchboard-plugin-api",
+            "switchboard-sys",
             "switchboard-ui",
             "switchboard-vim"
         ]
@@ -218,7 +247,9 @@ struct Running {
     writer: Box<dyn Write + Send>,
     rx: mpsc::Receiver<Vec<u8>>,
     drawn: String,
-    _master: Box<dyn portable_pty::MasterPty + Send>,
+    /// Held open while it runs.
+    #[cfg_attr(unix, allow(dead_code))]
+    master: Option<Box<dyn portable_pty::MasterPty + Send>>,
 }
 
 impl Running {
@@ -255,12 +286,17 @@ impl Running {
                 }
             }
         });
+        let mut writer = writer;
+        if cfg!(windows) {
+            // A pseudo-console asks where the cursor is before anything runs.
+            writer.write_all(b"\x1b[1;1R").unwrap();
+        }
         Running {
             child,
             writer,
             rx,
             drawn: String::new(),
-            _master: pty.master,
+            master: Some(pty.master),
         }
     }
 
@@ -299,6 +335,19 @@ impl Running {
     fn quit_reading(mut self) -> String {
         self.send(b"q");
         let deadline = Instant::now() + PATIENCE;
+        #[cfg(windows)]
+        {
+            // A pseudo-console's output ends when it is closed, not with its
+            // program, so it is closed once the program has ended.
+            while self.child.try_wait().unwrap().is_none() {
+                if Instant::now() >= deadline {
+                    let _ = self.child.kill();
+                    panic!("q didn't end the diff");
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            self.master = None;
+        }
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
             match self.rx.recv_timeout(left.max(Duration::from_millis(1))) {

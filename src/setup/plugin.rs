@@ -428,7 +428,7 @@ pub fn typed_resume(id: &str, statusline: bool) -> String {
     match statusline.then(|| with_statusline(None)).flatten() {
         Some(settings) => format!(
             "claude --settings {} --resume {id}",
-            crate::worktree::shell_quote(&settings)
+            crate::worktree::typed_quote(&settings)
         ),
         None => format!("claude --resume {id}"),
     }
@@ -687,7 +687,7 @@ fn names(entry: &str, plugin: &Path, home: &Path) -> bool {
 /// An entry of the variable as a path, `~` taken as the home.
 fn entry_path(entry: &str, home: &Path) -> PathBuf {
     match entry.strip_prefix('~') {
-        Some(rest) if rest.is_empty() || rest.starts_with('/') => {
+        Some(rest) if rest.is_empty() || rest.starts_with(std::path::is_separator) => {
             home.join(rest.trim_start_matches('/'))
         }
         _ => PathBuf::from(entry),
