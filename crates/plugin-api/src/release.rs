@@ -272,12 +272,13 @@ pub fn archive_of(app: &str, version: &Version, target: &str) -> String {
 
 /// The target a release is built for, from an operating system and
 /// architecture as Rust names them (`std::env::consts::OS` and `ARCH`): the
-/// three Switchboard ships for, and `None` for any other.
+/// four Switchboard ships for, and `None` for any other.
 pub fn target_for(os: &str, arch: &str) -> Option<&'static str> {
     match (os, arch) {
         ("linux", "x86_64") => Some("x86_64-unknown-linux-gnu"),
         ("macos", "x86_64") => Some("x86_64-apple-darwin"),
         ("macos", "aarch64") => Some("aarch64-apple-darwin"),
+        ("windows", "x86_64") => Some("x86_64-pc-windows-msvc"),
         _ => None,
     }
 }
@@ -413,7 +414,7 @@ pub fn binary_named(archive: &[u8], app: &str) -> Result<Vec<u8>> {
         let is_binary = entry
             .path()
             .ok()
-            .and_then(|p| p.file_name().map(|n| n == app))
+            .and_then(|p| p.file_name().map(|n| n == file_of(app).as_str()))
             .unwrap_or(false);
         if is_binary {
             let mut bytes = Vec::new();
@@ -424,6 +425,11 @@ pub fn binary_named(archive: &[u8], app: &str) -> Result<Vec<u8>> {
         }
     }
     bail!("the archive has no {app} in it")
+}
+
+/// An app's file: its name, and on Windows the `.exe` that makes it one.
+fn file_of(app: &str) -> String {
+    format!("{app}{}", std::env::consts::EXE_SUFFIX)
 }
 
 /// How long the new binary may take to say its version.
@@ -451,7 +457,7 @@ pub fn replace_as(target: &Path, binary: &[u8], app: &str, expect: Option<&str>)
     // takes a name that isn't a command's as `switchboard`, but a release
     // from before it did read `.switchboard.new-<pid>` as a command it lacks.
     let folder = dir.join(format!(".{name}.new-{}", std::process::id()));
-    let new = folder.join(app);
+    let new = folder.join(file_of(app));
     // Only a folder this run made is cleaned up after: one there already
     // (another's, or a link) is never touched.
     fs::create_dir(&folder).with_context(|| format!("couldn't write in {}", dir.display()))?;
@@ -581,7 +587,11 @@ mod tests {
         assert_eq!(target_for("macos", "x86_64"), Some("x86_64-apple-darwin"));
         assert_eq!(target_for("macos", "aarch64"), Some("aarch64-apple-darwin"));
         assert_eq!(target_for("linux", "aarch64"), None);
-        assert_eq!(target_for("windows", "x86_64"), None);
+        assert_eq!(
+            target_for("windows", "x86_64"),
+            Some("x86_64-pc-windows-msvc")
+        );
+        assert_eq!(target_for("windows", "aarch64"), None);
         assert!(
             this_target().is_some() || cfg!(not(any(target_os = "linux", target_os = "macos")))
         );
@@ -723,10 +733,11 @@ mod tests {
 
     #[test]
     fn the_binary_is_found_in_its_folder_by_its_apps_name() {
+        let within = |app: &str| format!("switchboard-0.2.0-x/{}", file_of(app));
         let archive = archive_of_files(&[
             ("switchboard-0.2.0-x/README", b"read me"),
-            ("switchboard-0.2.0-x/switchboard", b"the binary"),
-            ("switchboard-0.2.0-x/switchboard-notes", b"Notes"),
+            (&within("switchboard"), b"the binary"),
+            (&within("switchboard-notes"), b"Notes"),
         ]);
         assert_eq!(
             binary_named(&archive, "switchboard").unwrap(),

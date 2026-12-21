@@ -5,7 +5,9 @@
 # the formatting checked; on x86_64 Linux clippy with its warnings as
 # errors (with the net feature and without it, and without it for Apple
 # silicon, which checks macOS's paths from Linux, below) and the tests, in
-# jobs of their own;
+# jobs of their own; on x86_64 Windows clippy and the tests that hold there
+# (the unit tests, the checks of the sources and tests/windows.rs) in one
+# job, which main doesn't require;
 # and on an Apple silicon Mac a job running the same clippy and building the
 # tests into an archive, whose tests two jobs then run half each: three
 # macOS jobs a run, since the account runs few at once, while the whole
@@ -40,7 +42,7 @@
 # gets its macOS tests only from the push to main after it. A push to main is tested when a train's run of this workflow
 # that passed in the last day ran on the pushed commit's tree (the queue
 # squash-merges a train's PRs with the heads it tested, so its last merge
-# leaves main on the tree of the train's head), and skips all six jobs, its
+# leaves main on the tree of the train's head), and skips every job, its
 # log naming the train's run. Any other push to main is full: an admin's
 # own, a merge made outside the queue, main moved under a train, a look
 # that fails, and a train's earlier merges, whose trees no run built alone
@@ -237,6 +239,30 @@ jobs:
         run: |
           rustup target add aarch64-apple-darwin
           cargo clippy --locked --all-targets --no-default-features --features phone,merge-queue,routines,coordinator --target aarch64-apple-darwin -- -D warnings
+
+  windows:
+    name: Clippy and tests (Windows x86_64)
+    needs: changes
+    # What only documentation or a skill changes builds the same there.
+    if: ${{ !cancelled() && (needs.changes.outputs.kind == 'linux' || needs.changes.outputs.kind == 'full') }}
+    runs-on: windows-latest
+    defaults:
+      run:
+        # Git's bash, whose tools (sleep, sh) the tests stand in for others.
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: windows
+      - name: Clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Tests
+        # The unit tests, the checks of the sources and tests/windows.rs: the
+        # other integration tests stand Unix's programs in for the real ones.
+        run: cargo test --locked --no-fail-fast -- --test-threads 8
 
   test-linux:
     name: Tests (Linux x86_64)

@@ -1,7 +1,7 @@
-# A release, from a version bump on main: the three targets built in release
+# A release, from a version bump on main: the four targets built in release
 # mode, each packed as switchboard-<version>-<target>.tar.gz
 # (a folder of that name holding the binary) with its SHA-256 beside it in
-# <archive>.sha256 and its signature in <archive>.sig, and all nine,
+# <archive>.sha256 and its signature in <archive>.sig, and all twelve,
 # with the install.sh of the commit released beside them (its .sha256 and
 # .sig too), published as a GitHub release whose notes are the commits since the tag
 # before (the newest of them and a link to the rest, past what GitHub
@@ -11,6 +11,8 @@
 # public halves the binary and install.sh carry: a checksum published in
 # the same release vouches only for a download that arrived whole, where
 # the signature is made with a key the release's files can't change.
+# Windows' archive holds the conpty.dll and OpenConsole.exe its panes run
+# in too, beside switchboard.exe.
 #
 # The signature is OpenSSH's (`ssh-keygen -Y sign`, namespace
 # switchboard-release), made in the publish job, on GitHub's own runner,
@@ -158,6 +160,10 @@ jobs:
           - target: x86_64-apple-darwin
             os: macos-latest
             native: false
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+            native: true
+            exe: .exe
     runs-on: ${{ matrix.os }}
     # Empty for the Macs, which build on the runner itself.
     container: ${{ matrix.container }}
@@ -165,6 +171,11 @@ jobs:
       VERSION: ${{ needs.version.outputs.version }}
       TARGET: ${{ matrix.target }}
       SWITCHBOARD_RELEASE: "1"
+      EXE: ${{ matrix.exe }}
+    defaults:
+      run:
+        # Git's bash on Windows, so each step is the same script there.
+        shell: bash
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -196,23 +207,39 @@ jobs:
       - name: Check it starts and names its version
         if: matrix.native
         run: |
-          said=$("target/$TARGET/release/switchboard" --version)
+          said=$("target/$TARGET/release/switchboard$EXE" --version)
           echo "$said"
           case "$said" in
             "switchboard $VERSION ("*) ;;
             *) echo "::error::It says '$said', not version $VERSION"; exit 1 ;;
           esac
+      # Windows Terminal's own ConPTY (conpty.dll and the OpenConsole.exe it
+      # starts), which portable-pty loads from beside switchboard.exe in
+      # place of Windows' built-in one: that one draws a program's output
+      # into a screen of its own and sends only what changed, which can
+      # leave pieces of old lines in a pane. Taken from node-pty's package,
+      # pinned by its checksum.
+      - name: Add the ConPTY Windows' panes run in
+        if: matrix.exe
+        run: |
+          curl -sSfL -o node-pty.tgz https://registry.npmjs.org/node-pty/-/node-pty-1.1.0.tgz
+          echo "c7517f19083ddcb05f276904680eb2b11a6b5ecab778b8e4e5685a6d645b3f60  node-pty.tgz" | sha256sum -c -
+          from=package/third_party/conpty/1.23.251008001/win10-x64
+          tar -xzf node-pty.tgz "$from"
+          mkdir conpty
+          cp "$from/conpty.dll" "$from/OpenConsole.exe" conpty/
       - name: Pack it with its checksum
         run: |
           name="switchboard-$VERSION-$TARGET"
           mkdir -p "dist/$name"
-          cp "target/$TARGET/release/switchboard" "dist/$name/"
+          cp "target/$TARGET/release/switchboard$EXE" "dist/$name/"
           # The MIT license goes with every copy of the binary.
           cp LICENSE "dist/$name/"
+          if [ -d conpty ]; then cp conpty/* "dist/$name/"; fi
           cd dist
           tar -czf "$name.tar.gz" "$name"
-          # The same `<hash>  <name>` line from either: the container has
-          # sha256sum, a Mac shasum.
+          # The same `<hash>  <name>` line from any: the container and Git's
+          # bash have sha256sum, a Mac shasum.
           if command -v sha256sum > /dev/null; then
             sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
           else
@@ -286,7 +313,7 @@ jobs:
         run: |
           cd dist
           ls -l
-          [ "$(ls *.tar.gz | wc -l)" -eq 3 ] || { echo "::error::Expected three archives"; exit 1; }
+          [ "$(ls *.tar.gz | wc -l)" -eq 4 ] || { echo "::error::Expected four archives"; exit 1; }
           sha256sum --check *.sha256
       - name: Add the installer, with its checksum
         run: |

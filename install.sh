@@ -31,8 +31,8 @@
 # key below, and only then runs it; then `switchboard setup`, as the last
 # line this prints says.
 #
-# It finds the newest release for this computer (x86_64 Linux, or an Intel
-# or Apple silicon Mac), downloads its archive over HTTPS with the SHA-256
+# It finds the newest release for this computer (x86_64 Linux, an Intel or
+# Apple silicon Mac, or x86_64 Windows, run in Git Bash), downloads its archive over HTTPS with the SHA-256
 # and the signature published beside it, refuses the archive unless the
 # checksum agrees and the signature is by Switchboard's release key (whose
 # public half is below, so a release changed after it was signed is refused
@@ -46,7 +46,11 @@
 # the newest release over the one there; `switchboard update` does the same
 # from then on.
 #
-# It needs only what macOS and common Linux distributions ship: a POSIX sh,
+# On Windows the program is `switchboard.exe`, with the conpty.dll and
+# OpenConsole.exe its panes run in beside it, which the release carries.
+#
+# It needs only what macOS, common Linux distributions and Git for Windows
+# ship: a POSIX sh,
 # curl or wget, tar, shasum or sha256sum, and OpenSSH's ssh-keygen (8.1 or
 # newer, from 2019).
 #
@@ -111,7 +115,13 @@ target() {
         *) fail "there is no release for macOS on $arch." ;;
       esac
       ;;
-    *) fail "there is no release for $os; Switchboard runs on Linux and macOS." ;;
+    MINGW* | MSYS*)
+      case $arch in
+        x86_64) echo x86_64-pc-windows-msvc ;;
+        *) fail "there is no release for Windows on $arch." ;;
+      esac
+      ;;
+    *) fail "there is no release for $os; Switchboard runs on Linux, macOS and Windows." ;;
   esac
 }
 
@@ -199,6 +209,15 @@ main() {
   api=${api%/}
   bin_dir=${SWITCHBOARD_BIN_DIR:-$HOME/.local/bin}
   t=$(target)
+  # What a program's file ends with here.
+  exe=
+  case $t in
+    *-windows-*)
+      exe=.exe
+      [ "$app" = switchboard ] \
+        || fail "Notes alone has no release for Windows; Switchboard has it built in."
+      ;;
+  esac
 
   if [ -n "${SWITCHBOARD_VERSION:-}" ]; then
     url="$api/repos/$REPO/releases/tags/$SWITCHBOARD_VERSION"
@@ -258,7 +277,7 @@ main() {
 
   mkdir "$tmp/unpacked"
   tar -xzf "$tmp/$archive" -C "$tmp/unpacked" || fail "couldn't unpack $archive."
-  binary=$(find "$tmp/unpacked" -type f -name "$app" | head -n 1)
+  binary=$(find "$tmp/unpacked" -type f -name "$app$exe" | head -n 1)
   [ -n "$binary" ] || fail "$archive has no $app in it."
 
   # Copied beside the old one and renamed over it, so a switchboard running
@@ -268,19 +287,38 @@ main() {
   mkdir -p "$bin_dir" || fail "couldn't make $bin_dir."
   new="$bin_dir/.switchboard.new.$$"
   mkdir "$new" || fail "couldn't write in $bin_dir."
-  cp "$binary" "$new/$app" || { rm -rf "$new"; fail "couldn't write in $bin_dir."; }
-  chmod 755 "$new/$app"
-  if ! started=$("$new/$app" --version 2>&1); then
+  cp "$binary" "$new/$app$exe" || { rm -rf "$new"; fail "couldn't write in $bin_dir."; }
+  chmod 755 "$new/$app$exe"
+  if ! started=$("$new/$app$exe" --version 2>&1); then
     rm -rf "$new"
     fail "the $app in $archive won't start on this computer ($started). Nothing was installed."
   fi
-  mv -f "$new/$app" "$bin_dir/$app"
+  if [ -n "$exe" ]; then
+    # Windows writes over no program that is running, but lets it be moved
+    # aside, where the next install removes it.
+    rm -f "$bin_dir/.$app.old."* 2>/dev/null || true
+    for file in "$app$exe" conpty.dll OpenConsole.exe; do
+      [ "$file" = "$app$exe" ] || cp "$(dirname "$binary")/$file" "$new/$file" \
+        || { rm -rf "$new"; fail "$archive has no $file in it."; }
+      if [ -e "$bin_dir/$file" ]; then
+        mv -f "$bin_dir/$file" "$bin_dir/.$app.old.$$.$file" \
+          || { rm -rf "$new"; fail "couldn't move the old $file aside in $bin_dir."; }
+      fi
+      mv -f "$new/$file" "$bin_dir/$file"
+    done
+    rm -f "$bin_dir/.$app.old."* 2>/dev/null || true
+  else
+    mv -f "$new/$app" "$bin_dir/$app"
+  fi
   rmdir "$new"
   say "Installed $("$bin_dir/$app" --version) in $bin_dir."
 
   case ":$PATH:" in
     *":$bin_dir:"*) ;;
-    *)
+    *) if [ -n "$exe" ]; then
+      say ""
+      say "$(cygpath -w "$bin_dir") isn't on your PATH. Add it to Path in Windows' \"Edit environment variables for your account\", then open a new terminal."
+    else
       case ${SHELL:-} in
         */zsh) rc='~/.zshrc' ;;
         */bash) rc='~/.bashrc' ;;
@@ -294,6 +332,7 @@ main() {
       else
         say "  export PATH=\"$bin_dir:\$PATH\""
       fi
+    fi
       ;;
   esac
 

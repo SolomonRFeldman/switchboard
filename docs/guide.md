@@ -5,6 +5,7 @@ Every feature, key and command of Switchboard, as the `switchboard` binary has t
 ## Contents
 
 - [The workspace](#the-workspace)
+- [On Windows](#on-windows)
 - [Keys](#keys)
 - [Tabs and their header](#tabs-and-their-header)
 - [The palette, messages, tips and menus](#the-palette-messages-tips-and-menus)
@@ -150,6 +151,18 @@ The state and the screens come from what the server saw: each change of state as
 A tab holds one Claude. A session started in a tab that already runs one is moved to a tab of its own as it starts, and a box says so, since the sidebar, mission control, `M-c` and the PR view's /resolve-conflicts each take a tab's Claude to be one pane.
 
 Each notification Claude Code sends (it waits on your permission or an answer, or has sat idle) also shows as a desktop notification, titled with the tab's number and name, `Claude Code: 3:app:fix-login`, so you know where to go: a banner on macOS, and the desktop's notifications on Linux. A reminder that comes due shows one too. Settings' "Push notifications" (`notifications`) turns them off.
+
+## On Windows
+
+Switchboard runs on Windows 11 on x86_64 as it does elsewhere, in Windows Terminal or any terminal with 24-bit color. What differs:
+
+- **The shell in a pane is PowerShell**: PowerShell 7 (`pwsh`) where it is installed, else Windows PowerShell. `wt`, `wtb`, `wtpr` and `wtr` have PowerShell functions too ([The shell functions](#the-shell-functions)).
+- **Claude Code's hooks** run in the shell Claude Code uses there, Git Bash, so [Git for Windows](https://git-scm.com/download/win) is needed besides Claude Code, and `switchboard` has to be on your PATH. Each hook starts `switchboard`, where on macOS and Linux Claude Code's own process tells the server, so a tab's state can come a moment later.
+- **A restart ends what runs in the panes.** Windows can't hand a running program's terminal to a new build, so `switchboard upgrade` and "Restart Switchboard on the latest main" say so and do nothing. `switchboard kill-server`, then `switchboard`, starts the new build and opens your tabs again, each Claude resumed.
+- **Paths** are written with `\` or `/`; your files are in the same places under your user folder (`%USERPROFILE%`, or `HOME` when it is set).
+- **Secrets** are in the Credential Manager, and notifications are Windows' own.
+- **`conpty.dll` and `OpenConsole.exe`** come with a release, beside `switchboard.exe`: Windows Terminal's own console host, which the panes run in. Without them, as in a build from a clone, Windows' built-in one is used, which can draw a pane's first lines twice.
+- **Not there yet**: a sealed `switchboard try` (as on Linux), the browser view's frames in shared memory (they are sent inline, more slowly), and a release of Notes alone.
 
 ## Keys
 
@@ -1626,7 +1639,7 @@ eval "$(switchboard worktree-from-pr init zsh)"
 eval "$(switchboard worktree-resume init zsh)"
 ```
 
-For bash, put the same lines with `init bash` in `~/.bashrc`; zsh and bash are the shells `init` writes for. `worktree-from-ticket`'s `init` also defines `claude`, which in one of Switchboard's panes starts Claude with Switchboard's plugin as a new pane would now (`switchboard claude-plugin-dirs`), so a Claude typed in a shell opened before Claude Code's managed settings changed loads it, or doesn't, as a new tab would; outside the workspace it is plain `claude`. Setup doesn't add these lines.
+For bash, put the same lines with `init bash` in `~/.bashrc`; zsh, bash and PowerShell are the shells `init` writes for. In PowerShell, put each in your `$PROFILE` as `switchboard worktree-from-ticket init pwsh | Out-String | Invoke-Expression`. `worktree-from-ticket`'s `init` for zsh and bash also defines `claude`, which in one of Switchboard's panes starts Claude with Switchboard's plugin as a new pane would now (`switchboard claude-plugin-dirs`), so a Claude typed in a shell opened before Claude Code's managed settings changed loads it, or doesn't, as a new tab would; outside the workspace it is plain `claude`. Setup doesn't add these lines.
 
 ### Where the worktrees go
 
@@ -2073,7 +2086,7 @@ No Socket Mode, no events and no interactivity: the app hears nothing, and nothi
 switchboard platform secret-set slack-relay-bot-token -a "$USER"    # xoxb-…
 ```
 
-The name is the one the Slack relay used, so a token stored for it is found as it is. On macOS it goes in the Keychain; on Linux in the desktop's keyring (GNOME Keyring, KWallet) when it is there and unlocked, else in `~/.config/switchboard/secrets.json`, readable only by you.
+The name is the one the Slack relay used, so a token stored for it is found as it is. On macOS it goes in the Keychain; on Windows in the Credential Manager; on Linux in the desktop's keyring (GNOME Keyring, KWallet) when it is there and unlocked, else in `~/.config/switchboard/secrets.json`, readable only by you.
 
 `switchboard notify` posts only to one member, named in `~/.config/switchboard/slack-relay.json`, as the relay's owner was:
 
@@ -2792,6 +2805,6 @@ Six more commands are programs of their own:
 - `switchboard landing [<dir>]` says the one way a repository lands its work (Switchboard's merge queue, GitHub's merge queue, GitHub's auto-merge or a merge service), or that it lands nothing while none is set, `switchboard tickets [<dir>]` where it keeps its work, and `switchboard apply-actions <repo> <from> <to>` prints what a landed change needs to take effect, and `switchboard apply install <repo>` does Switchboard's part of it ("Landing: `/queue-and-clean`").
 - `switchboard setting <key>` prints one of Settings' values as it stands, `on` or `off`, or the choice (`switchboard setting update_check` prints `hourly`); `switchboard setting <key> <value>` changes it as Settings would, and `switchboard setting <key> --reset` gives it its default back.
 - `switchboard headless [--size <cols>x<rows>] [--session <name>] [--term <name>]` attaches a client with no terminal and prints its id, with no `--size` at the narrowest size on which no mission control view stacks its panes and no box drops its extras (235x50 with the default sidebar; `switchboard headless --min-size` prints it); `switchboard headless-keys <id> <key>...` types keys by name into it (`M-Space`, `]`, `j`, `Enter`) as a terminal sends them, and `switchboard headless-screen <id>` prints its whole screen, the panes, the sidebar, mission control and the boxes over them, as text, `--ansi` with its colors, or `--png <file>` as a picture drawn by headless Chrome, as Ghostty draws it, with the server's images. It attaches as Ghostty (`xterm-ghostty`, saying it draws truecolor), so the server draws for it what it draws for Ghostty; `--term <name>` names another terminal (`--term xterm-256color` for the 256 colors and text forms a plain terminal gets). `switchboard headless --stop <id>` detaches it. It reaches the server the other commands do, so run it with a demo's or a try's prefix; the workspace you are in is refused unless `--yes` is given, since a second client there takes its screen's size and sees what you see.
-- `switchboard platform <what>` does what differs between macOS and Linux, for shell scripts: `name`, `secret <service> [-a account]`, `secret-set <service> [-a account]` (the secret read from stdin), `copy` (stdin to the clipboard), `paste`, `notify <title> <text>`, `presence` (idle milliseconds and whether the screen is locked), `open <file or link>`, `front-app` and `chrome-local-state`.
+- `switchboard platform <what>` does what differs between macOS, Linux and Windows, for shell scripts: `name`, `secret <service> [-a account]`, `secret-set <service> [-a account]` (the secret read from stdin), `copy` (stdin to the clipboard), `paste`, `notify <title> <text>`, `presence` (idle milliseconds and whether the screen is locked), `open <file or link>`, `front-app` and `chrome-local-state`.
 
 `switchboard help` lists every command, and `switchboard --version` prints the version and the commit it was built from.

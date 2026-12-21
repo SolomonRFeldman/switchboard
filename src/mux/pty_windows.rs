@@ -325,12 +325,9 @@ mod tests {
         );
         let mut seen = String::new();
         pty.write(b"hello\r").unwrap();
-        assert_eq!(
-            read_until(&pty, &mut rx, &mut seen, |s| s.contains("got:hello")),
-            None,
-            "{seen:?}"
-        );
-        let mut end = None;
+        // It may end before what it wrote is looked at.
+        let mut end = read_until(&pty, &mut rx, &mut seen, |s| s.contains("got:hello"));
+        assert!(seen.contains("got:hello"), "{seen:?}");
         while end.is_none() {
             end = read_until(&pty, &mut rx, &mut seen, |_| false);
         }
@@ -343,8 +340,15 @@ mod tests {
         let (pty, mut rx) = start(2, &["cmd", "/k", "ping -n 60 127.0.0.1"]);
         let mut seen = String::new();
         read_until(&pty, &mut rx, &mut seen, |s| s.contains("127.0.0.1"));
-        let front = pty.foreground_pgid().unwrap();
-        assert_ne!(Some(front), pty.pid(), "what the shell started is in front");
+        // The list of processes is kept for a moment, so it may be behind.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let front = loop {
+            match pty.foreground_pgid() {
+                Some(front) if Some(front) != pty.pid() => break front,
+                _ => assert!(Instant::now() < deadline, "the shell stays in front"),
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
         pty.hang_up();
         while read_until(&pty, &mut rx, &mut seen, |_| false).is_none() {}
         let deadline = Instant::now() + Duration::from_secs(10);
