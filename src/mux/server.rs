@@ -124,7 +124,6 @@ pub enum Event {
         cwd: Option<PathBuf>,
         tx: mpsc::UnboundedSender<ServerMsg>,
         /// Its connection, for handing it to a new build.
-        #[cfg_attr(windows, allow(dead_code))]
         hold: mpsc::UnboundedSender<Hold>,
         /// How far behind its connection is (src/mux/frames.rs).
         backlog: Arc<super::frames::Backlog>,
@@ -663,11 +662,7 @@ async fn run(handover: Option<Result<super::upgrade::Handover>>) -> Result<()> {
         Some(handed) => {
             let handed =
                 handed.map_err(|e| anyhow!("taking over from the server before: {e:#}"))?;
-            #[cfg(unix)]
             let listener = socket::adopt(handed.listener, handed.lock)?;
-            // Refused before it gets here (`upgrade::take_up`).
-            #[cfg(windows)]
-            let listener = socket::bind()?;
             (listener, Some(handed))
         }
     };
@@ -675,7 +670,6 @@ async fn run(handover: Option<Result<super::upgrade::Handover>>) -> Result<()> {
     let (tx, mut rx) = mpsc::unbounded_channel::<Event>();
     let (pane_tx, mut pane_rx) = mpsc::unbounded_channel::<PaneEvent>();
     let busy = Arc::new(AtomicUsize::new(0));
-    #[cfg_attr(windows, allow(unused_mut, unused_variables))]
     let mut acceptor = Acceptor::start(listener, tx.clone(), busy.clone());
     super::signals::quit_on_one(tx.clone());
     let ticker = tx.clone();
@@ -802,7 +796,6 @@ async fn run(handover: Option<Result<super::upgrade::Handover>>) -> Result<()> {
             server.handle(event);
         }
         server.draw_dirty();
-        #[cfg(unix)]
         if server.upgrade_ready() {
             let mut lp = Loop {
                 rx: &mut rx,
@@ -827,7 +820,6 @@ static NEXT_CLIENT: AtomicU32 = AtomicU32::new(1);
 /// What the server's loop lends the handover (src/mux/upgrade.rs): its
 /// channels, to go on handling events while everything settles, the
 /// connections' acceptor, and how many connections are under way.
-#[cfg(unix)]
 pub(super) struct Loop<'a> {
     pub rx: &'a mut mpsc::UnboundedReceiver<Event>,
     pub pane_rx: &'a mut mpsc::UnboundedReceiver<PaneEvent>,
@@ -872,7 +864,6 @@ impl Acceptor {
         )));
     }
 
-    #[cfg(unix)]
     /// Stops taking connections, giving the socket back.
     pub(super) async fn stop(&mut self) -> Option<net::UnixListener> {
         if let Some(stop) = self.stop.take() {
@@ -882,7 +873,6 @@ impl Acceptor {
         listener.into_std().ok()
     }
 
-    #[cfg(unix)]
     /// Takes connections again, on the socket given back (after a handover
     /// that didn't happen).
     pub(super) fn restart(&mut self, listener: Option<net::UnixListener>) {
@@ -2688,7 +2678,6 @@ impl Server {
     /// first, if its session is gone) at its size, its connection going on
     /// from the frame it was at; its screen is drawn again whole.
     #[allow(clippy::too_many_arguments)]
-    #[cfg_attr(windows, allow(dead_code))]
     pub(super) fn adopt_client(
         &mut self,
         id: ClientId,
@@ -2775,7 +2764,6 @@ impl Server {
     /// What a terminal sent that its parser holds unfinished (a paste not
     /// yet ended, an ESC), as a frame to be read again first by the build a
     /// handover gives the terminal to.
-    #[cfg_attr(windows, allow(dead_code))]
     pub(super) fn held_keys(&self, id: ClientId) -> Vec<u8> {
         match self.clients.get(&id).map(|c| c.parser.held()) {
             Some(held) if !held.is_empty() => {
@@ -2787,7 +2775,6 @@ impl Server {
 
     /// A terminal's connection given back for a handover that didn't
     /// happen, served again as it was, its screen drawn again whole.
-    #[cfg_attr(windows, allow(dead_code))]
     pub(super) fn resume_client(&mut self, id: ClientId, held: Held) {
         let Some(c) = self.clients.get_mut(&id) else {
             return;

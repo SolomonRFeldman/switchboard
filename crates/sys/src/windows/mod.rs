@@ -3,6 +3,7 @@
 pub mod console;
 pub mod ffi;
 pub mod fs;
+pub mod handles;
 mod junction;
 pub mod net;
 pub mod process;

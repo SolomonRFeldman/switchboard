@@ -90,10 +90,9 @@ pub struct PaneSpawn {
 /// its terminal's master and the program on it, which go on as they were,
 /// and what is needed to show what it showed.
 #[derive(Debug)]
-#[cfg(unix)]
 pub struct PaneAdopt {
     pub id: PaneId,
-    pub master: std::os::fd::OwnedFd,
+    pub master: super::pty::Master,
     pub pid: Option<u32>,
     pub cols: u16,
     pub rows: u16,
@@ -116,6 +115,9 @@ pub struct PaneAdopt {
 pub struct HandedPane {
     pub id: PaneId,
     pub fd: i32,
+    /// On Windows, where a terminal is two pipes, the one written to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fd_input: Option<i32>,
     #[serde(default)]
     pub pid: Option<u32>,
     pub cols: u16,
@@ -389,7 +391,6 @@ impl Pane {
     /// new build: its terminal and program go on as they were, and what it
     /// showed is drawn again in its emulator. Nothing is done to the
     /// program if this fails.
-    #[cfg(unix)]
     pub fn adopt(spec: PaneAdopt, events: UnboundedSender<PaneEvent>) -> Result<Pane> {
         NEXT_ID.fetch_max(spec.id.0.saturating_add(1), Ordering::Relaxed);
         let (cols, rows) = clamp_size(spec.cols, spec.rows);
@@ -469,16 +470,17 @@ impl Pane {
     /// What this pane hands to a new build: its terminal by descriptor, its
     /// program, what was still to be written to it, and what it shows. It
     /// is paused (`pause`) first, so nothing is read or written meanwhile.
-    #[cfg(unix)]
     pub fn hand_over(&mut self) -> HandedPane {
         // A frame held back (synchronized output) is drawn into the screen
         // handed over, the rest of it following there; what the emulator
         // answers meanwhile waits with the input.
         let _ = self.flush_sync();
         let other_keys = self.other_keys.as_ref().map_or(0, ModifyOtherKeys::level);
+        let (fd, fd_input) = self.pty.fds();
         HandedPane {
             id: self.id,
-            fd: self.pty.fd(),
+            fd,
+            fd_input,
             pid: self.pty.pid(),
             cols: self.cols,
             rows: self.rows,
@@ -489,16 +491,9 @@ impl Pane {
         }
     }
 
-    /// The terminal's master, by descriptor.
-    #[cfg(unix)]
-    pub fn fd(&self) -> std::os::fd::RawFd {
-        self.pty.fd()
-    }
-
     /// Tells the program its size again, as after a handover: the terminal
     /// is given it, and the program in front SIGWINCH, so a full-screen
     /// program draws itself again though its size is the same.
-    #[cfg(unix)]
     pub fn remind_size(&self) {
         let _ = self.pty.resize(pty_size(self.cols, self.rows, self.cell));
         self.pty.remind_size();
@@ -1438,19 +1433,16 @@ impl Pane {
     /// reads and two writes, as a server does before handing its panes to
     /// a new build: what the program writes meanwhile waits in the
     /// terminal. `parked` says when it has stopped; `resume` reads again.
-    #[cfg(unix)]
     pub fn pause(&self) {
         self.pty.pause();
     }
 
     /// Whether, paused, nothing more will be read or written.
-    #[cfg(unix)]
     pub fn parked(&self) -> bool {
         self.pty.parked()
     }
 
     /// Reads and writes again after `pause`.
-    #[cfg(unix)]
     pub fn resume(&self) {
         self.pty.resume();
     }

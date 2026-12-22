@@ -45,6 +45,16 @@
 //! the server goes on as it was, saying why. The new build keeps whatever
 //! it can take up, says in its log and to whoever asked what it couldn't,
 //! and never ends a program it took up.
+//!
+//! Windows has no exec, and gives a pseudo-console to no other process, so
+//! there each pane's is a small process's of its own (src/mux/keeper.rs),
+//! and what is handed over are the server's pipes to it. The new build is
+//! started beside the old server, inheriting every handle the file names
+//! under the same number, and the old one ends as soon as the file is read,
+//! which it waits for: a build that ends before that leaves the server
+//! going on as it was. The new one takes the server's lock, which goes with
+//! the process there, before it takes anything up, so the two never serve
+//! at once.
 
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
@@ -79,10 +89,8 @@ pub const FILE: &str = "handover.json";
 const CHECK_WAIT: Duration = Duration::from_secs(30);
 /// How long the panes have to pause and the commands under way to be
 /// answered before the handover goes ahead without them.
-#[cfg_attr(windows, allow(dead_code))]
 const SETTLE: Duration = Duration::from_secs(1);
 /// How long the connection that asked has to be handed back.
-#[cfg_attr(windows, allow(dead_code))]
 const ASKER_WAIT: Duration = Duration::from_secs(1);
 
 /// The binary the server was started from, as its path was then: on Linux
@@ -210,27 +218,10 @@ pub struct Handover {
     pub phone_looks: Vec<(PaneId, Vec<crate::phone::looks::Kept>)>,
 }
 
-#[cfg(unix)]
-#[path = "upgrade_unix.rs"]
+#[path = "upgrade_in_place.rs"]
 mod in_place;
-#[cfg(unix)]
 pub(super) use in_place::hand_over;
-#[cfg(unix)]
 pub use in_place::{adopt, take_up};
-
-/// Why Windows restarts another way: it has no way to put one program in
-/// another's place and keep what it holds open.
-const NOT_ON_WINDOWS: &str = "Windows can't replace a running program in place. \
-    `switchboard kill-server` ends it with every pane's program, and `switchboard` \
-    then starts the new build and opens your tabs again";
-
-#[cfg(windows)]
-pub fn take_up(_file: &Path) -> Result<Handover> {
-    bail!("{NOT_ON_WINDOWS}")
-}
-
-#[cfg(windows)]
-pub fn adopt(_server: &mut Server, _handover: Handover) {}
 
 impl Handover {
     /// Every descriptor handed over, kept open across the exec.
@@ -239,6 +230,7 @@ impl Handover {
         fds.extend(self.lock);
         fds.extend(self.asker);
         fds.extend(self.panes.iter().map(|p| p.fd));
+        fds.extend(self.panes.iter().filter_map(|p| p.fd_input));
         fds.extend(self.clients.iter().map(|c| c.fd));
         fds
     }
@@ -386,7 +378,6 @@ struct Pending {
     /// The new binary said it can take over.
     checked: bool,
     /// The binary the restart execs.
-    #[cfg_attr(windows, allow(dead_code))]
     on: PathBuf,
     /// What M-p's build adds to the message after the restart.
     note: String,
@@ -526,10 +517,6 @@ impl Server {
             note: String::new(),
             say_too: false,
         };
-        if cfg!(windows) {
-            self.upgrade_refused(pending, NOT_ON_WINDOWS);
-            return;
-        }
         let u = self.part::<Upgrade>();
         if u.pending.is_some() || u.handing || u.building {
             self.upgrade_refused(pending, "it is restarting on the new build already");
@@ -748,7 +735,6 @@ impl Server {
     /// After a restart, the new server's row says it for `RESTARTED_FOR`,
     /// and nothing else does: no notification, which would stay until
     /// dismissed for a restart you made yourself.
-    #[cfg_attr(windows, allow(dead_code))]
     fn restarted(&mut self) {
         let hash = env!("SWITCHBOARD_COMMIT").to_string();
         self.part_mut::<Upgrade>().shown = Some(Shown::Restarted {
@@ -882,7 +868,6 @@ impl Server {
     }
 
     /// Whether the handover is due: asked for, and the new binary checked.
-    #[cfg_attr(windows, allow(dead_code))]
     pub(super) fn upgrade_ready(&self) -> bool {
         let upgrade = self.parts.try_get::<Upgrade>();
         upgrade.is_some_and(|u| u.pending.as_ref().is_some_and(|p| p.checked))
@@ -1035,6 +1020,7 @@ mod tests {
             panes: vec![HandedPane {
                 id: PaneId(4),
                 fd: 9,
+                fd_input: None,
                 pid: Some(1234),
                 cols: 80,
                 rows: 24,

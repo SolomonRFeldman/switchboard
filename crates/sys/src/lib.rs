@@ -10,6 +10,7 @@
 //!   same for a tokio task.
 //! - `fs`: modes, links and what a file is.
 //! - `process`: whether a process is running, and ending one.
+//! - `handles`: a socket by its number, for handing it to another program.
 
 #[cfg(unix)]
 mod unix;

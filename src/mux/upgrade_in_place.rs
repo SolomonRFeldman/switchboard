@@ -1,11 +1,11 @@
-//! The restart in place itself (src/mux/upgrade.rs), which only Unix can do:
-//! the old server exec'ing the new build in its own process with every
-//! descriptor it hands over left open, and the new build taking them up.
+//! The restart in place itself (src/mux/upgrade.rs): the old server exec'ing
+//! the new build in its own process with every descriptor it hands over left
+//! open, or, on Windows, starting it with every handle inherited and ending;
+//! and the new build taking them up.
 
-use std::ffi::CString;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::sync::atomic::Ordering;
 
+use switchboard_sys::handles::{self, Numbered};
 use switchboard_sys::net::UnixStream;
 
 use super::*;
@@ -27,7 +27,9 @@ pub fn take_up(file: &Path) -> Result<Handover> {
 
 /// Replaces this process with `binary`, as `switchboard server --handover
 /// <file>`; returns only if that fails, with why.
+#[cfg(unix)]
 fn exec(binary: &Path, file: &Path) -> io::Error {
+    use std::ffi::CString;
     use switchboard_sys::ffi::OsStrExt;
     let cstr =
         |bytes: &[u8]| CString::new(bytes).map_err(|_| io::Error::other("a path with a NUL"));
@@ -59,6 +61,45 @@ fn exec(binary: &Path, file: &Path) -> io::Error {
         libc::execv(path.as_ptr(), argv.as_ptr());
     }
     io::Error::last_os_error()
+}
+
+/// How long the new build has to read the handover. As `CHECK_WAIT`, it only
+/// stops one that hangs.
+#[cfg(windows)]
+const START_WAIT: Duration = Duration::from_secs(30);
+
+/// Starts `binary` as `switchboard server --handover <file>`, holding every
+/// handle that may be inherited, and ends this process once it has read the
+/// file; returns only if it didn't, the build ended, with why. Nothing here
+/// is let go of first: a pane dropped would hang its program up.
+#[cfg(windows)]
+fn exec(binary: &Path, file: &Path) -> io::Error {
+    let mut command = Command::new(binary);
+    command
+        .args(["server", "--handover"])
+        .arg(file)
+        .stdin(Stdio::null());
+    // Its output goes on to this server's log.
+    let mut child = match switchboard_sys::process::detach(&mut command).spawn() {
+        Ok(child) => child,
+        Err(e) => return e,
+    };
+    let deadline = Instant::now() + START_WAIT;
+    loop {
+        let ended = child.try_wait();
+        if let Ok(Some(status)) = ended {
+            return io::Error::other(format!("it ended as it started, {status}"));
+        }
+        if !file.exists() {
+            std::process::exit(0);
+        }
+        if ended.is_err() || Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return io::Error::other("it didn't take over");
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 /// Runs whatever has come in and draws, as the server's loop does.
@@ -176,11 +217,11 @@ pub(in crate::mux) async fn hand_over(server: &mut Server, lp: &mut Loop<'_>) {
         from_commit: crate::mux::behind::built_from().unwrap_or_default(),
         note: pending_note,
         say_too,
-        listener: listener.as_raw_fd(),
+        listener: listener.number(),
         lock: crate::mux::socket::lock_fd(),
         layout: crate::mux::persist::layout_now(server),
         panes,
-        asker: asker.as_ref().map(AsRawFd::as_raw_fd),
+        asker: asker.as_ref().map(Numbered::number),
         client: client.map(|c| c.0),
         cell: server.terminal.cell,
         agents: server.agents.records(),
@@ -211,7 +252,7 @@ pub(in crate::mux) async fn hand_over(server: &mut Server, lp: &mut Loop<'_>) {
                 let c = server.clients.get(id)?;
                 Some(HandedClient {
                     id: id.0,
-                    fd: held.stream.as_raw_fd(),
+                    fd: held.stream.number(),
                     session: c.session.clone(),
                     cols: c.cols,
                     rows: c.rows,
@@ -428,18 +469,21 @@ pub fn adopt(server: &mut Server, mut handover: Handover) {
         }
         let _ = pty::set_cloexec(c.fd, true);
         // SAFETY: handed over open, and owned by nothing else here.
-        let stream = unsafe { UnixStream::from_raw_fd(c.fd) };
-        if let Err(e) = server.adopt_client(
-            ClientId(c.id),
-            stream,
-            &c.session,
-            c.cols,
-            c.rows,
-            c.term,
-            Duration::from_millis(c.idle_ms),
-            c.input,
-            c.output,
-        ) {
+        let stream = unsafe { handles::stream(c.fd) };
+        let taken = stream.map_err(Into::into).and_then(|stream| {
+            server.adopt_client(
+                ClientId(c.id),
+                stream,
+                &c.session,
+                c.cols,
+                c.rows,
+                c.term,
+                Duration::from_millis(c.idle_ms),
+                c.input,
+                c.output,
+            )
+        });
+        if let Err(e) = taken {
             lost.push(format!("terminal {} ({e:#})", c.id));
         } else if let Some(client) = server.clients.get_mut(&ClientId(c.id)) {
             client.mouse_at = c.mouse_at;
@@ -476,11 +520,14 @@ pub fn adopt(server: &mut Server, mut handover: Handover) {
     server.restarted();
     #[cfg(feature = "phone")]
     crate::phone::serve::Phone::after_upgrade(server);
-    let asker = handover.asker.filter(|fd| pty::is_open(*fd)).map(|fd| {
-        let _ = pty::set_cloexec(fd, true);
-        // SAFETY: handed over open, and owned by nothing else here.
-        unsafe { UnixStream::from_raw_fd(fd) }
-    });
+    let asker = handover
+        .asker
+        .filter(|fd| pty::is_open(*fd))
+        .and_then(|fd| {
+            let _ = pty::set_cloexec(fd, true);
+            // SAFETY: handed over open, and owned by nothing else here.
+            unsafe { handles::stream(fd) }.ok()
+        });
     let done = Done {
         client: handover.client.map(ClientId),
         asker,
@@ -515,29 +562,23 @@ pub fn adopt(server: &mut Server, mut handover: Handover) {
 /// closed only once the copy is in use, so a pane that can't be taken up
 /// leaves its terminal open.
 fn adopt_pane(server: &Server, handed: HandedPane, extended_keys: bool) -> Result<Pane> {
-    if !pty::is_open(handed.fd) {
-        bail!("its terminal's descriptor {} isn't open", handed.fd);
-    }
-    let _ = pty::set_cloexec(handed.fd, true);
-    let copy = pty::duplicate(handed.fd).context("copying its terminal's descriptor")?;
+    let master = pty::handed(&handed)?;
     let pane = Pane::adopt(
         PaneAdopt {
             id: handed.id,
-            master: copy,
+            master,
             pid: handed.pid,
             cols: handed.cols,
             rows: handed.rows,
             scrollback: crate::mux::server::HISTORY,
             extended_keys,
-            input: handed.input,
+            input: handed.input.clone(),
             hung_up: handed.hung_up,
-            screen: handed.screen,
-            tail: handed.tail,
+            screen: handed.screen.clone(),
+            tail: handed.tail.clone(),
         },
         server.pane_tx.clone(),
     )?;
-    // SAFETY: the descriptor handed over, owned by nothing else, now that
-    // the pane holds its copy.
-    drop(unsafe { OwnedFd::from_raw_fd(handed.fd) });
+    pty::taken(&handed);
     Ok(pane)
 }

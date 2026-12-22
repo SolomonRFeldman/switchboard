@@ -1,21 +1,16 @@
-//! Sockets at a path, for a tokio task. A connection is held as tokio's own
-//! `TcpStream`, which waits on any Winsock stream socket. A listener can't
-//! be (tokio reads the address each connection came from, and knows only
-//! the network's), so a thread of its own waits for each connection and
-//! hands it over.
+//! Sockets at a path, for a tokio task, each held as tokio's own
+//! `TcpStream`, which waits on any Winsock stream socket. A listener is too,
+//! never as a `TcpListener`, which reads the address each connection came
+//! from and knows only the network's.
 
 use std::io;
 use std::ops::Deref;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::pin::Pin;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll};
-use std::time::Duration;
 
-use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::io::{AsyncRead, AsyncWrite, Interest, ReadBuf};
 use tokio::net::{TcpStream, tcp};
-use tokio::sync::{Mutex, mpsc};
 
 use super::net;
 
@@ -124,54 +119,33 @@ reads!(OwnedReadHalf);
 writes!(UnixStream);
 writes!(OwnedWriteHalf);
 
-/// How long the thread waits after a connection it couldn't take.
-const RETRY: Duration = Duration::from_millis(100);
-
-/// A socket at a path, taking connections on a thread of its own.
+/// A socket at a path, taking connections. It is held as a `TcpStream` too:
+/// tokio waits for any Winsock socket to have something to read, which a
+/// listening one has when a connection waits.
 #[derive(Debug)]
-pub struct UnixListener {
-    accepted: Mutex<mpsc::UnboundedReceiver<io::Result<net::UnixStream>>>,
-    path: PathBuf,
-    closed: Arc<AtomicBool>,
-}
+pub struct UnixListener(TcpStream);
 
 impl UnixListener {
     pub fn bind(path: impl AsRef<Path>) -> io::Result<UnixListener> {
-        let path = path.as_ref().to_path_buf();
-        let listener = net::UnixListener::bind(&path)?;
-        let (tx, rx) = mpsc::unbounded_channel();
-        let closed = Arc::new(AtomicBool::new(false));
-        let done = closed.clone();
-        std::thread::Builder::new()
-            .name("socket listener".into())
-            .spawn(move || {
-                loop {
-                    let next = listener.accept().map(|(stream, _)| stream);
-                    let failed = next.is_err();
-                    if done.load(Ordering::SeqCst) || tx.send(next).is_err() {
-                        return;
-                    }
-                    if failed {
-                        std::thread::sleep(RETRY);
-                    }
-                }
-            })?;
-        Ok(UnixListener {
-            accepted: Mutex::new(rx),
-            path,
-            closed,
-        })
+        let listener = net::UnixListener::bind(path)?;
+        listener.set_nonblocking(true)?;
+        UnixListener::from_std(listener)
+    }
+
+    /// A listener already set not to block, as tokio's own `from_std` asks.
+    pub fn from_std(listener: net::UnixListener) -> io::Result<UnixListener> {
+        TcpStream::from_std(listener.into_inner()).map(UnixListener)
+    }
+
+    pub fn into_std(self) -> io::Result<net::UnixListener> {
+        let socket = self.0.into_std()?.into();
+        Ok(net::UnixListener::from_socket(socket))
     }
 
     /// The next connection. Dropped before it answers, it takes none.
     pub async fn accept(&self) -> io::Result<(UnixStream, AcceptedFrom)> {
-        let stream = self
-            .accepted
-            .lock()
-            .await
-            .recv()
-            .await
-            .ok_or_else(|| io::Error::other("the socket's listener has ended"))??;
+        let next = || net::accept_on(&self.0);
+        let stream = self.0.async_io(Interest::READABLE, next).await?;
         stream.set_nonblocking(true)?;
         Ok((UnixStream::from_std(stream)?, AcceptedFrom(())))
     }
@@ -180,14 +154,6 @@ impl UnixListener {
 /// Where a connection came from, which Windows never says.
 #[derive(Debug)]
 pub struct AcceptedFrom(());
-
-/// The thread is woken by a last connection, so it lets the socket go.
-impl Drop for UnixListener {
-    fn drop(&mut self) {
-        self.closed.store(true, Ordering::SeqCst);
-        let _ = net::UnixStream::connect(&self.path);
-    }
-}
 
 /// Waits for the computer to close down or you to sign out, the one thing
 /// that asks a program without a window to end, as signals do on Unix;

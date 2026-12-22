@@ -263,3 +263,39 @@ pub fn is_data(fd: libc::c_int) -> bool {
     let kind = st.st_mode & libc::S_IFMT;
     kind == libc::S_IFIFO || kind == libc::S_IFREG || kind == libc::S_IFSOCK
 }
+
+/// A descriptor by its number, for what one server hands the build that
+/// takes its place, which finds it open under the same one.
+pub mod handles {
+    use std::io;
+    use std::os::fd::{AsRawFd, FromRawFd};
+
+    /// What has a number to hand over.
+    pub trait Numbered {
+        fn number(&self) -> i32;
+    }
+
+    impl<T: AsRawFd> Numbered for T {
+        fn number(&self) -> i32 {
+            self.as_raw_fd()
+        }
+    }
+
+    /// A connection taken up by its number.
+    ///
+    /// # Safety
+    /// It is an open socket, and nothing else in this process owns it.
+    pub unsafe fn stream(number: i32) -> io::Result<super::net::UnixStream> {
+        // SAFETY: the caller's word.
+        Ok(unsafe { super::net::UnixStream::from_raw_fd(number) })
+    }
+
+    /// A listening socket taken up by its number.
+    ///
+    /// # Safety
+    /// As `stream`.
+    pub unsafe fn listener(number: i32) -> io::Result<super::net::UnixListener> {
+        // SAFETY: the caller's word.
+        Ok(unsafe { super::net::UnixListener::from_raw_fd(number) })
+    }
+}

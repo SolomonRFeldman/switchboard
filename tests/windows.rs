@@ -235,6 +235,19 @@ fn a_client_in_a_terminal_draws_the_workspace_and_types_into_it() {
         })
         .unwrap();
     server.until("the pane narrower", || cols() < before);
+    // A new build takes the terminal over as it is, and draws it again.
+    server.ok(&["upgrade"]);
+    writer.write_all(b"echo ('and' + '-after')\r").unwrap();
+    server.until_pane("%1", "and-after");
+    let mut drawn = String::new();
+    let deadline = Instant::now() + PATIENCE;
+    while !drawn.contains("and-after") {
+        match rx.recv_timeout(Duration::from_millis(100)) {
+            Ok(bytes) => drawn.push_str(&String::from_utf8_lossy(&bytes)),
+            Err(_) => assert!(Instant::now() < deadline, "it drew {drawn:?}"),
+        }
+    }
+    assert!(child.try_wait().unwrap().is_none(), "the client stays");
     // Read on, so the client never waits on its terminal as it leaves.
     std::thread::spawn(move || for _ in rx {});
     server.ok(&["detach"]);
@@ -246,10 +259,59 @@ fn a_client_in_a_terminal_draws_the_workspace_and_types_into_it() {
     assert!(server.run(&["list"]).0, "the server goes on");
 }
 
+/// The pids of a pane's program and what it started, by the pane's own word.
+fn pid(server: &Server, pane: &str) -> u64 {
+    let panes = server.panes();
+    let pane = panes.iter().find(|p| p["id"] == pane).unwrap();
+    pane["pid"].as_u64().unwrap()
+}
+
 #[test]
-fn an_upgrade_in_place_is_refused_and_ends_nothing() {
-    let server = Server::start("upgrade");
-    let (ok, said) = server.run(&["upgrade"]);
-    assert!(!ok && said.contains("Windows"), "{said}");
-    assert_eq!(server.panes().len(), 1);
+fn an_upgrade_keeps_the_panes_programs_and_the_terminal_attached() {
+    let mut server = Server::start("upgrade");
+    server.ok(&["send-keys", "-t", "%1", "$kept = 'as-' + 'it-was'", "Enter"]);
+    // A program that writes all through it.
+    let count = "for ($i = 1; $i -le 1000; $i++) { \"n$i;\"; if ($i % 5 -eq 0) { sleep -m 10 } }";
+    server.ok(&["new-tab", "-n", "counts"]);
+    server.until("the tab", || server.panes().len() == 2);
+    let counts = server.panes()[1]["id"].as_str().unwrap().to_string();
+    server.ok(&["send-keys", "-t", &counts, count, "Enter"]);
+    server.until_pane(&counts, "n1");
+    let before = [pid(&server, "%1"), pid(&server, &counts)];
+
+    // Twice, since the second hands over what was taken up.
+    for _ in 0..2 {
+        let said = server.ok(&["upgrade"]);
+        assert!(said.contains("keeping 2 panes in 2 tabs"), "{said}");
+        assert!(!said.contains("couldn't"), "{said}");
+    }
+    let screen = server.ok(&["capture-pane", "-t", &counts]);
+    assert!(!screen.contains("n1000;"), "it wrote all through them");
+    let deadline = Instant::now() + PATIENCE;
+    while server.child.try_wait().unwrap().is_none() {
+        assert!(Instant::now() < deadline, "the first server goes on");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!([pid(&server, "%1"), pid(&server, &counts)], before);
+    server.ok(&["send-keys", "-t", "%1", "\"[$kept]\"", "Enter"]);
+    server.until_pane("%1", "[as-it-was]");
+    server.until_pane(&counts, "n1000;");
+    let all = server.ok(&["capture-pane", "-p", "-S", "5000", "-t", &counts]);
+    for n in 1..=1000 {
+        assert!(all.contains(&format!("n{n};")), "n{n} was lost");
+    }
+
+    // Ctrl-C ends what runs in a pane from before and in one the new server
+    // opened, which was itself started where Ctrl-C is passed over.
+    server.ok(&["new-tab", "-n", "after"]);
+    server.until("another tab", || server.panes().len() == 3);
+    let after = server.panes()[2]["id"].as_str().unwrap().to_string();
+    for pane in [&counts, &after] {
+        server.ok(&["send-keys", "-t", pane, "ping -n 60 127.0.0.1", "Enter"]);
+        server.until_pane(pane, "TTL=");
+        server.ok(&["send-keys", "-t", pane, "C-c"]);
+        server.until_pane(pane, "Control-C");
+        server.ok(&["send-keys", "-t", pane, "exit", "Enter"]);
+    }
+    server.until("their tabs closed", || server.panes().len() == 1);
 }

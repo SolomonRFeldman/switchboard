@@ -320,6 +320,54 @@ fn log(line: &str) {
     );
 }
 
+/// The running binary moved aside while cargo builds, when it is one of
+/// cargo's own: Windows lets no running program be written over, but lets it
+/// be renamed. Both names cargo gives it are, the one in `deps` too, and put
+/// back where cargo made no other. The ones aside from before that nothing
+/// runs any more are deleted.
+#[cfg(windows)]
+struct Aside(Vec<(PathBuf, PathBuf)>);
+
+#[cfg(windows)]
+impl Aside {
+    fn of_the_running() -> Aside {
+        let running = crate::util::exe().ok().filter(|exe| in_target_dir(exe));
+        Aside::of(running.as_deref())
+    }
+
+    fn of(binary: Option<&Path>) -> Aside {
+        let mut moved = Vec::new();
+        let Some((folder, name)) = binary.and_then(|b| Some((b.parent()?, b.file_name()?))) else {
+            return Aside(moved);
+        };
+        for file in [folder.join(name), folder.join("deps").join(name)] {
+            let old = |n: u32| file.with_extension(format!("exe.old-{n}"));
+            // The first name free: one still running can't be deleted.
+            let free = (0..100).map(old).find(|to| {
+                let _ = std::fs::remove_file(to);
+                !to.exists()
+            });
+            if let Some(to) = free
+                && std::fs::rename(&file, &to).is_ok()
+            {
+                moved.push((file, to));
+            }
+        }
+        Aside(moved)
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Aside {
+    fn drop(&mut self) {
+        for (file, to) in &self.0 {
+            if !file.exists() {
+                let _ = std::fs::rename(to, file);
+            }
+        }
+    }
+}
+
 /// Builds `checkout` as the module's comment says and gives the binary it
 /// made, or why it couldn't, in words. Cargo's messages are read as they
 /// come, each crate it has built (fresh ones too) told to `report` at most
@@ -357,6 +405,8 @@ pub fn build(
     if let Some(target) = target {
         cmd.env("CARGO_TARGET_DIR", target);
     }
+    #[cfg(windows)]
+    let aside = Aside::of_the_running();
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("cargo couldn't be run ({e})"))?;
@@ -381,6 +431,8 @@ pub fn build(
         .wait()
         .map_err(|e| format!("cargo couldn't be run ({e})"))?;
     let stderr = stderr.and_then(|t| t.join().ok()).unwrap_or_default();
+    #[cfg(windows)]
+    drop(aside);
     if !status.success() {
         report(Report::Failed(error_lines(&stderr)));
         return Err(failure(&stderr));
@@ -556,8 +608,15 @@ pub fn in_target_dir(binary: &Path) -> bool {
 /// install.sh's place for the installed build, and where `switchboard
 /// try` links its home's to the worktree's build.
 fn installed_path(home: &Path) -> PathBuf {
-    home.join(".local/bin/switchboard")
+    home.join(".local/bin").join(FILE)
 }
+
+/// The binary's file, wherever it is put.
+const FILE: &str = if cfg!(windows) {
+    "switchboard.exe"
+} else {
+    "switchboard"
+};
 
 /// The installed build, when there is one to restart on as it is: not a
 /// link into a cargo target directory (as a try's is).
@@ -585,7 +644,24 @@ pub fn restart_on(home: &Path, binary: &Path) -> PathBuf {
 /// The copy of the server's own in the cache, for a restart off a target
 /// directory with no installed build.
 fn cache_copy(home: &Path) -> PathBuf {
-    home.join(".cache/switchboard/build/switchboard")
+    home.join(".cache/switchboard/build").join(FILE)
+}
+
+/// The console host Windows' panes run in (src/mux/pty_windows.rs), put
+/// beside a build that has none there from beside the one running. A build
+/// without it runs all the same, so nothing here fails one.
+#[cfg(windows)]
+fn put_console_host(folder: &Path) {
+    let running = crate::util::exe().ok();
+    let Some(from) = running.as_deref().and_then(Path::parent) else {
+        return;
+    };
+    for file in ["conpty.dll", "OpenConsole.exe"] {
+        let to = folder.join(file);
+        if !to.exists() {
+            let _ = std::fs::copy(from.join(file), to);
+        }
+    }
 }
 
 /// Puts `built` at `on`, the restart's path off a target directory. A link
@@ -603,6 +679,10 @@ fn put(home: &Path, built: &Path, on: &Path) -> Result<(), String> {
     if let Some(folder) = to.parent() {
         std::fs::create_dir_all(folder)
             .map_err(|e| format!("{} couldn't be made ({e})", paths::tilde(folder)))?;
+    }
+    #[cfg(windows)]
+    if let Some(folder) = to.parent() {
+        put_console_host(folder);
     }
     install(built, &to)?;
     if !relink {
@@ -1069,6 +1149,24 @@ mod tests {
         let elsewhere = dir.join("switchboard");
         std::fs::write(&elsewhere, "").unwrap();
         assert_eq!(restart_on(&home, &elsewhere), elsewhere);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_running_binary_is_out_of_cargo_s_way_and_back_when_nothing_was_built() {
+        let dir = fresh("aside");
+        std::fs::create_dir_all(dir.join("deps")).unwrap();
+        let (binary, dep) = (dir.join(FILE), dir.join("deps").join(FILE));
+        std::fs::write(&binary, "running").unwrap();
+        std::fs::write(&dep, "running").unwrap();
+        let aside = Aside::of(Some(&binary));
+        assert!(!binary.exists() && !dep.exists());
+        std::fs::write(&binary, "built").unwrap();
+        drop(aside);
+        assert_eq!(std::fs::read_to_string(&binary).unwrap(), "built");
+        assert_eq!(std::fs::read_to_string(&dep).unwrap(), "running");
+        assert!(Aside::of(None).0.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

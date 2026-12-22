@@ -27,10 +27,10 @@ use windows_sys::Win32::System::Diagnostics::ToolHelp::{
 use windows_sys::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
 use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows_sys::Win32::System::Threading::{
-    CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, GetProcessTimes, GetSystemTimes, OpenProcess, PEB,
-    PROCESS_BASIC_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
-    PROCESS_TERMINATE, PROCESS_VM_READ, RTL_USER_PROCESS_PARAMETERS, TerminateProcess,
-    WaitForSingleObject,
+    CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, DETACHED_PROCESS, GetProcessTimes, GetSystemTimes,
+    OpenProcess, PEB, PROCESS_BASIC_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
+    PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, PROCESS_VM_READ, RTL_USER_PROCESS_PARAMETERS,
+    TerminateProcess, WaitForSingleObject,
 };
 
 /// The parts of Unix's `CommandExt` that mean something here.
@@ -91,6 +91,19 @@ pub fn detach(command: &mut Command) -> &mut Command {
         unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) };
     }
     command.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP)
+}
+
+/// Has a program run with no console at all, this process's handles kept
+/// from it as `detach` does.
+pub fn without_console(command: &mut Command) -> &mut Command {
+    detach(command).creation_flags(DETACHED_PROCESS)
+}
+
+/// Has what this process starts take Ctrl-C again: a program started in a
+/// group of its own (`detach`) passes it over, and so would all it starts.
+pub fn take_interrupts() {
+    // SAFETY: with no handler, only clears the process's own flag.
+    unsafe { SetConsoleCtrlHandler(None, 0) };
 }
 
 /// Whether interrupts end it too, and what to run then.

@@ -1,7 +1,9 @@
-//! A pane's terminal on Windows (src/mux/pty.rs is Unix's): a
-//! pseudo-console, the program running in it, and three threads, one
-//! reading what the program writes, one writing what is typed to it and one
-//! waiting for it to end.
+//! A pane's terminal on Windows as the server holds it (src/mux/pty.rs is
+//! Unix's): the two pipes to its keeper (src/mux/keeper.rs), the process
+//! that has the pseudo-console and the program in it, and two threads, one
+//! reading what the keeper says and one writing to it. The pipes can be
+//! handed to a new build as Unix's descriptor is, so the program goes on
+//! through `switchboard upgrade` (src/mux/upgrade.rs).
 //!
 //! The pseudo-console is Windows Terminal's own (`conpty.dll`, with the
 //! `OpenConsole.exe` it starts) when they are beside the binary, else
@@ -10,33 +12,28 @@
 //! changed, which can drift from the pane's and leave pieces of old lines.
 //!
 //! A pseudo-console stays open once its program has ended, where a Unix
-//! terminal closes with its last program, so the thread waiting on the
-//! program closes it, which has it write what it still holds and then end
-//! the reader. Closing it is also how a pane's program is hung up: Windows
-//! tells everything in it that its console is closing, and ends what is left
-//! a few seconds after.
+//! terminal closes with its last program, so the keeper closes it then,
+//! which has it write what it still holds. Closing it is also how a pane's
+//! program is hung up: Windows tells everything in it that its console is
+//! closing, and the keeper ends what is left a few seconds after.
 //!
-//! Nothing here can be handed to another process as Unix hands a
-//! descriptor over, so `switchboard upgrade` can't keep the panes on
-//! Windows (src/mux/upgrade.rs says so when asked).
+//! Paused, the keeper sends nothing once it has said so, and the reader
+//! waits here; what is typed meanwhile is kept for whoever resumes, this
+//! server or the build it hands the pipes to.
 
-use std::io::{Read, Write};
+use std::io::{BufReader, PipeReader, PipeWriter, Write};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Sender, channel};
-use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
-use anyhow::{Context, Result};
-use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
+use anyhow::{Context, Result, bail};
+use portable_pty::{CommandBuilder, PtySize};
+use switchboard_sys::handles::{self, Numbered};
 use tokio::sync::mpsc::UnboundedSender;
 
+use super::keeper::{self, Kind, frame};
+use super::pane::HandedPane;
 use super::{PaneEvent, PaneId};
-
-/// Bytes read from the pseudo-console at a time.
-const READ_SIZE: usize = 64 * 1024;
-/// How long a program told its console is closing has to end before it is
-/// ended, a little past the five seconds Windows gives it.
-const CLOSING: Duration = Duration::from_secs(6);
 
 /// The programs still waited on, as on Unix.
 static WAITING: AtomicUsize = AtomicUsize::new(0);
@@ -47,73 +44,131 @@ pub fn programs_running() -> usize {
     WAITING.load(Ordering::SeqCst)
 }
 
-/// A pseudo-console just opened and the program started in it.
+/// The pipes to a pane's keeper.
+#[derive(Debug)]
 pub struct Master {
-    console: Box<dyn MasterPty + Send>,
-    child: Box<dyn Child + Send + Sync>,
+    /// What the keeper says.
+    output: PipeReader,
+    /// What it is told.
+    input: PipeWriter,
 }
 
-/// Opens a pseudo-console of `size` and starts `cmd` in it.
+/// Starts a keeper and has it start `cmd` in a pseudo-console of `size`,
+/// giving the program's pid.
 pub fn open(cmd: CommandBuilder, size: PtySize) -> Result<(Master, Option<u32>)> {
-    let pair = native_pty_system()
-        .openpty(size)
-        .context("opening a terminal for the pane")?;
-    let child = pair
-        .slave
-        .spawn_command(cmd)
-        .context("starting the pane's program")?;
-    let pid = child.process_id();
-    // The other end holds the same pseudo-console, which closes only once
-    // both are let go of.
-    drop(pair.slave);
-    let console = pair.master;
-    Ok((Master { console, child }, pid))
+    let (mut output, mut input) = keeper::launch()?;
+    let start = keeper::start_bytes(&cmd, size)?;
+    let gone = "the pane's keeper ended as it started";
+    input.write_all(&frame(Kind::Start, &start)).context(gone)?;
+    // Read with no buffer, so what comes after it waits for the reader.
+    let (kind, bytes) = keeper::read_frame(&mut output).context(gone)?;
+    if kind != Kind::Started as u8 {
+        bail!("{}", String::from_utf8_lossy(&bytes));
+    }
+    let pid = bytes.try_into().ok().map(u32::from_le_bytes);
+    Ok((Master { output, input }, pid.filter(|p| *p != 0)))
 }
 
 /// Windows sets no limit on what a process may open worth raising.
 pub fn raise_open_files_limit() {}
 
-/// A pane's terminal: its pseudo-console, its program, and its threads.
+/// Whether a handle is open in this process.
+pub fn is_open(number: i32) -> bool {
+    handles::is_open(number)
+}
+
+/// Whether the programs started from here on are kept from a handle, by
+/// Unix's name for it: cleared on the ones handed to a new build.
+pub fn set_cloexec(number: i32, on: bool) -> std::io::Result<()> {
+    handles::set_inherited(number, !on)
+}
+
+/// Nothing to do: only a handle marked for it is ever inherited.
+pub fn close_on_exec_all_but(_keep: &[i32]) {}
+
+/// Keeps every handle handed over from what this build starts, before it
+/// starts anything. Nothing else came with them.
+pub fn close_all_but(keep: &[i32]) {
+    for number in keep {
+        let _ = set_cloexec(*number, true);
+    }
+}
+
+/// The terminal of a pane handed over, through copies of its handles, so
+/// one that can't be taken up is left open and its program goes on.
+pub fn handed(pane: &HandedPane) -> Result<Master> {
+    let copy = |number: i32| {
+        if !is_open(number) {
+            bail!("its terminal's handle {number} isn't open");
+        }
+        handles::duplicate(number).context("copying its terminal's handle")
+    };
+    Ok(Master {
+        output: copy(pane.fd)?.into(),
+        input: copy(pane.fd_input.unwrap_or(0))?.into(),
+    })
+}
+
+/// Closes the handles handed over, once the pane holds its copies.
+pub fn taken(pane: &HandedPane) {
+    for number in [Some(pane.fd), pane.fd_input].into_iter().flatten() {
+        // SAFETY: handed over open (`handed`), and owned by nothing else.
+        unsafe { handles::close(number) };
+    }
+}
+
+/// A pane's terminal: the pipes to its keeper, its program, its threads.
 pub struct Pty {
     shared: Arc<Shared>,
-    input: Sender<Vec<u8>>,
+    /// Frames for the keeper, in order.
+    say: Sender<Vec<u8>>,
     pid: Option<u32>,
 }
 
 /// What the pane and its threads share.
 struct Shared {
-    /// `None` once it is closed.
-    console: Mutex<Option<Box<dyn MasterPty + Send>>>,
+    master: Master,
+    state: Mutex<State>,
+    turn: Condvar,
     /// Set once the program has ended, after which its pid may be another
     /// process's.
     ended: AtomicBool,
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+#[derive(Default)]
+struct State {
+    paused: bool,
+    /// How many pauses the keeper was asked for, and how many it has
+    /// answered: the same once it sends nothing more for the last.
+    asked: u64,
+    answered: u64,
+    /// What was typed while paused.
+    input: Vec<u8>,
 }
 
 impl Shared {
-    /// Closes the pseudo-console, off the caller's thread: closing it can
-    /// wait until everything in it has ended.
-    fn close(&self) {
-        if let Some(console) = lock(&self.console).take() {
-            let closing = std::thread::Builder::new()
-                .name("pane closing".into())
-                .spawn(move || drop(console));
-            if let Err(e) = closing {
-                eprintln!("switchboard server: closing a pane's terminal: {e}");
-            }
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// The keeper has paused: the reader waits the pause out.
+    fn park(&self) {
+        let mut state = self.lock();
+        state.answered += 1;
+        while state.paused && state.answered == state.asked {
+            state = self
+                .turn
+                .wait(state)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
         }
     }
 }
 
 impl Pty {
-    /// Starts the threads of a terminal just opened: what the program
-    /// writes and its end go to `events` as pane `id`'s program
-    /// `generation`. The program is ended if this fails.
+    /// `start` for a program `open` has just started. If this fails the
+    /// keeper is let go of, which hangs the program up.
     pub fn spawned(
         master: Master,
         pid: Option<u32>,
@@ -121,50 +176,71 @@ impl Pty {
         generation: u64,
         events: UnboundedSender<PaneEvent>,
     ) -> Result<Pty> {
-        let Master { console, mut child } = master;
-        let threads = (|| {
-            let reader = console.try_clone_reader()?;
-            let writer = console.take_writer()?;
-            let (input, typed) = channel::<Vec<u8>>();
-            std::thread::Builder::new()
-                .name(format!("pane {id} writer"))
-                .spawn(move || write_loop(writer, &typed))?;
-            let output = events.clone();
-            let reading = std::thread::Builder::new()
-                .name(format!("pane {id} reader"))
-                .spawn(move || read_loop(reader, id, generation, &output))?;
-            anyhow::Ok((input, reading))
-        })();
-        let (input, reading) = match threads {
-            Ok(started) => started,
-            Err(e) => {
-                let _ = child.kill();
-                return Err(e);
-            }
-        };
+        Pty::start(master, pid, Vec::new(), false, id, generation, events)
+    }
+
+    /// Takes up a terminal: its keeper, which may be paused, the program in
+    /// it (`pid`) and what waits to be typed to it. What the program writes
+    /// and its end go to `events` as pane `id`'s program `generation`.
+    /// `hung_up` is Unix's: a keeper whose program ended says so itself.
+    pub fn start(
+        master: Master,
+        pid: Option<u32>,
+        input: Vec<u8>,
+        _hung_up: bool,
+        id: PaneId,
+        generation: u64,
+        events: UnboundedSender<PaneEvent>,
+    ) -> Result<Pty> {
         let shared = Arc::new(Shared {
-            console: Mutex::new(Some(console)),
+            master,
+            state: Mutex::default(),
+            turn: Condvar::new(),
             ended: AtomicBool::new(false),
         });
-        let waiting = shared.clone();
+        let (say, said) = channel::<Vec<u8>>();
+        let writer = shared.clone();
+        std::thread::Builder::new()
+            .name(format!("pane {id} writer"))
+            .spawn(move || {
+                while let Ok(frame) = said.recv() {
+                    if (&writer.master.input).write_all(&frame).is_err() {
+                        return;
+                    }
+                }
+            })?;
+        let reader = shared.clone();
         WAITING.fetch_add(1, Ordering::SeqCst);
         let started = std::thread::Builder::new()
-            .name(format!("pane {id} program"))
+            .name(format!("pane {id} reader"))
             .spawn(move || {
-                let code = child.wait().ok().map(|s| s.exit_code() as i32);
-                waiting.ended.store(true, Ordering::Release);
-                waiting.close();
-                // What it wrote last is read before its end is told.
-                let _ = reading.join();
+                let code = read_loop(&reader, id, generation, &events);
+                reader.ended.store(true, Ordering::Release);
                 let _ = events.send(PaneEvent::Exited(id, generation, code));
                 WAITING.fetch_sub(1, Ordering::SeqCst);
             });
         if let Err(e) = started {
             WAITING.fetch_sub(1, Ordering::SeqCst);
-            shared.close();
             return Err(e.into());
         }
-        Ok(Pty { shared, input, pid })
+        let pty = Pty { shared, say, pid };
+        pty.tell(Kind::Resume, &[]);
+        if !input.is_empty() {
+            pty.tell(Kind::Input, &input);
+        }
+        Ok(pty)
+    }
+
+    /// Queues a frame for the keeper; false once it has gone.
+    fn tell(&self, kind: Kind, bytes: &[u8]) -> bool {
+        self.say.send(frame(kind, bytes)).is_ok()
+    }
+
+    /// The pipes' handles, what the keeper says and what it is told, for
+    /// handing them over.
+    pub fn fds(&self) -> (i32, Option<i32>) {
+        let master = &self.shared.master;
+        (master.output.number(), Some(master.input.number()))
     }
 
     /// The program's pid.
@@ -175,6 +251,12 @@ impl Pty {
     /// Whether the program has ended (its pid may be another's now).
     pub fn reaped(&self) -> bool {
         self.shared.ended.load(Ordering::Acquire)
+    }
+
+    /// Whether only the program's end is still waited on, as Unix has it
+    /// between a terminal closing and its program ending: never here.
+    pub fn hung_up(&self) -> bool {
+        false
     }
 
     /// Queues bytes for the program; it fails once the program has ended.
@@ -191,17 +273,33 @@ impl Pty {
         if bytes.is_empty() {
             return Ok(());
         }
-        self.input.send(bytes.to_vec()).map_err(|_| gone())
+        let mut state = self.shared.lock();
+        if state.paused {
+            state.input.extend_from_slice(bytes);
+            return Ok(());
+        }
+        if self.tell(Kind::Input, bytes) {
+            Ok(())
+        } else {
+            Err(gone())
+        }
+    }
+
+    /// What was typed while paused, for handing it over.
+    pub fn pending_input(&self) -> Vec<u8> {
+        self.shared.lock().input.clone()
     }
 
     /// Gives the terminal its size, which the program learns of when it
     /// changed.
     pub fn resize(&self, size: PtySize) -> std::io::Result<()> {
-        match lock(&self.shared.console).as_ref() {
-            Some(console) => console.resize(size).map_err(std::io::Error::other),
-            None => Ok(()),
-        }
+        self.tell(Kind::Resize, &keeper::size_bytes(size));
+        Ok(())
     }
+
+    /// Nothing to do: a program here is told only of a size that changed,
+    /// and its console still holds the screen the new build draws.
+    pub fn remind_size(&self) {}
 
     /// The process in front in the terminal: Windows keeps no such thing,
     /// so it is read from what the pane's program has started
@@ -213,64 +311,78 @@ impl Pty {
         self.pid.map(super::procinfo::front_of)
     }
 
-    /// Hangs the program up, as closing its window does. What hasn't ended
-    /// by itself once Windows' own wait is over is ended.
+    /// Hangs the program up, as closing its window does; the keeper ends
+    /// what hasn't ended by itself a few seconds after.
     pub fn hang_up(&self) {
-        if self.reaped() {
+        if !self.reaped() {
+            self.tell(Kind::HangUp, &[]);
+        }
+    }
+
+    /// Stops the keeper sending and keeps what is typed from here on;
+    /// `parked` says when it has stopped.
+    pub fn pause(&self) {
+        let mut state = self.shared.lock();
+        if !state.paused {
+            state.paused = true;
+            state.asked += 1;
+            self.tell(Kind::Pause, &[]);
+        }
+    }
+
+    /// Whether, paused, nothing more will be read or written.
+    pub fn parked(&self) -> bool {
+        let state = self.shared.lock();
+        state.paused && (state.answered == state.asked || self.reaped())
+    }
+
+    /// Reads again after `pause`, what was typed meanwhile sent first.
+    pub fn resume(&self) {
+        let mut state = self.shared.lock();
+        if !state.paused {
             return;
         }
-        self.shared.close();
-        let (shared, pid) = (self.shared.clone(), self.pid);
-        let _ = std::thread::Builder::new()
-            .name("pane hangup".into())
-            .spawn(move || {
-                std::thread::sleep(CLOSING);
-                if let Some(pid) = pid.filter(|_| !shared.ended.load(Ordering::Acquire)) {
-                    switchboard_sys::process::kill_group(pid.into());
-                }
-            });
+        state.paused = false;
+        self.tell(Kind::Resume, &[]);
+        let input = std::mem::take(&mut state.input);
+        if !input.is_empty() {
+            self.tell(Kind::Input, &input);
+        }
+        self.shared.turn.notify_all();
     }
 }
 
-/// Reads the program's output until the pseudo-console closes, reading on
-/// once the server has stopped listening so the program never waits on it.
+/// Reads what the keeper says until the program's end, whose code it gives,
+/// reading on once the server has stopped listening so the program never
+/// waits on it. A keeper that ended without a word gives none.
 fn read_loop(
-    mut reader: Box<dyn Read + Send>,
+    shared: &Shared,
     id: PaneId,
     generation: u64,
     events: &UnboundedSender<PaneEvent>,
-) {
-    let mut buf = vec![0u8; READ_SIZE];
-    loop {
-        match reader.read(&mut buf) {
-            Ok(0) => return,
-            Ok(n) => {
-                let _ = events.send(PaneEvent::Output(id, generation, buf[..n].to_vec()));
+) -> Option<i32> {
+    // Its buffer is empty whenever the keeper has paused, since nothing
+    // follows `Paused`, so none of what it read is lost in a handover.
+    let mut from = BufReader::with_capacity(64 * 1024, &shared.master.output);
+    while let Ok((kind, bytes)) = keeper::read_frame(&mut from) {
+        match kind {
+            k if k == Kind::Output as u8 => {
+                let _ = events.send(PaneEvent::Output(id, generation, bytes));
             }
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(_) => return,
+            k if k == Kind::Paused as u8 => shared.park(),
+            k if k == Kind::Exited as u8 => {
+                return bytes.try_into().ok().map(i32::from_le_bytes);
+            }
+            _ => {}
         }
     }
-}
-
-/// Writes what the server queued for the program, in order, until the pane
-/// is let go of or the pseudo-console closes.
-fn write_loop(mut writer: Box<dyn Write + Send>, typed: &std::sync::mpsc::Receiver<Vec<u8>>) {
-    while let Ok(bytes) = typed.recv() {
-        if writer
-            .write_all(&bytes)
-            .and_then(|()| writer.flush())
-            .is_err()
-        {
-            return;
-        }
-    }
+    None
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Instant;
+    use std::time::{Duration, Instant};
     use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
     const SIZE: PtySize = PtySize {
@@ -355,6 +467,65 @@ mod tests {
         while switchboard_sys::process::is_alive(front.into()) {
             assert!(Instant::now() < deadline, "still running");
             std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// As a server does with a pane it hands over: the program goes on as its
+    /// terminal is taken up by its handles, with nothing written lost and
+    /// what was typed meanwhile typed once.
+    #[test]
+    fn a_paused_terminal_is_taken_up_by_its_handles_with_nothing_lost() {
+        let (first, mut rx) = start(
+            3,
+            &[
+                "cmd",
+                "/v:on",
+                "/c",
+                "(for /l %i in (1,1,400) do @echo line-%i.) & set /p x= & echo got:!x!",
+            ],
+        );
+        let mut seen = String::new();
+        read_until(&first, &mut rx, &mut seen, |s| s.contains("line-20."));
+        first.pause();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !first.parked() {
+            assert!(Instant::now() < deadline, "it never paused");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        first.write(b"typed\r").unwrap();
+        // Everything sent before the pause has been read.
+        while let Ok(event) = rx.try_recv() {
+            if let PaneEvent::Output(_, _, bytes) = event {
+                seen.push_str(&String::from_utf8_lossy(&bytes));
+            }
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(rx.try_recv().is_err(), "nothing is read while paused");
+
+        let (fd, fd_input) = first.fds();
+        let pane = HandedPane {
+            id: PaneId(3),
+            fd,
+            fd_input,
+            pid: first.pid(),
+            cols: SIZE.cols,
+            rows: SIZE.rows,
+            input: first.pending_input(),
+            hung_up: false,
+            screen: String::new(),
+            tail: Vec::new(),
+        };
+        let (tx, mut rx) = unbounded_channel();
+        let master = handed(&pane).unwrap();
+        let second = Pty::start(master, pane.pid, pane.input, false, pane.id, 2, tx).unwrap();
+        let mut end = read_until(&second, &mut rx, &mut seen, |s| s.contains("got:typed"));
+        while end.is_none() {
+            end = read_until(&second, &mut rx, &mut seen, |_| false);
+        }
+        assert_eq!(end, Some(Some(0)), "{seen:?}");
+        assert!(seen.contains("got:typed"), "{seen:?}");
+        for n in 1..=400 {
+            assert!(seen.contains(&format!("line-{n}.")), "line {n}: {seen:?}");
         }
     }
 

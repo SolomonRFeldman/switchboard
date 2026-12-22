@@ -10,6 +10,8 @@
 //!   encoded again for a pane in the modes its program asked for.
 //! - `extkeys`: xterm's modifyOtherKeys as a pane's program sets it.
 //! - `pane`: one pane's PTY and terminal emulator, drawn into a cell buffer.
+//! - `keeper`: on Windows, the process of its own that has a pane's
+//!   terminal, so the server can be replaced under it.
 //! - `pty`: a pane's terminal: its master, its program, and the threads
 //!   reading and writing it, which can be paused and handed on.
 //! - `program`: the command a pane's program starts as, and its name.
@@ -56,6 +58,8 @@ pub mod extkeys;
 pub mod frames;
 pub mod graphics;
 pub mod header;
+#[cfg(windows)]
+pub mod keeper;
 pub mod keys;
 pub mod latest;
 pub mod layout;

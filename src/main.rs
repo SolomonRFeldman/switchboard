@@ -24,6 +24,14 @@ fn main() -> ExitCode {
         })
         .unwrap_or_default();
     let rest: Vec<String> = args.collect();
+    // A pane's keeper on Windows, which reads nothing of Switchboard's.
+    #[cfg(windows)]
+    if let [server, flag] = rest.as_slice()
+        && server == "server"
+        && flag == switchboard::mux::keeper::FLAG
+    {
+        return switchboard::mux::keeper::main();
+    }
     // A link named after a command runs it; any other name is switchboard.
     let link = called != "switchboard" && switchboard::cmd::is_command(&called);
     let command = if link {

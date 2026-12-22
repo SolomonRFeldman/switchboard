@@ -13,6 +13,7 @@ use std::path::Path;
 use std::sync::OnceLock;
 use std::time::Duration;
 
+use windows_sys::Win32::Foundation::{HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation};
 use windows_sys::Win32::Networking::WinSock::{
     AF_UNIX, FIONBIO, INVALID_SOCKET, SOCK_STREAM, SOCKADDR, SOCKADDR_UN, SOCKET, SOCKET_ERROR,
     WSA_FLAG_NO_HANDLE_INHERIT, WSA_FLAG_OVERLAPPED, WSADATA, WSAGetLastError, WSASocketW,
@@ -28,8 +29,8 @@ fn last_error() -> io::Error {
     io::Error::from_raw_os_error(unsafe { WSAGetLastError() })
 }
 
-/// A new socket, closed on every way out, that no program started holds.
-fn socket() -> io::Result<OwnedSocket> {
+/// Starts Winsock, once, for the process's life.
+pub(super) fn start() -> io::Result<()> {
     static STARTED: OnceLock<i32> = OnceLock::new();
     // SAFETY: fills the struct given; Winsock is started once and stays up
     // for the process's life.
@@ -40,6 +41,12 @@ fn socket() -> io::Result<OwnedSocket> {
     if started != 0 {
         return Err(io::Error::from_raw_os_error(started));
     }
+    Ok(())
+}
+
+/// A new socket, closed on every way out, that no program started holds.
+fn socket() -> io::Result<OwnedSocket> {
+    start()?;
     // SAFETY: makes a socket, owned from here on.
     unsafe {
         let s = WSASocketW(
@@ -146,6 +153,14 @@ impl UnixStream {
         self.0.shutdown(how)
     }
 
+    pub(super) fn from_socket(socket: OwnedSocket) -> UnixStream {
+        UnixStream(TcpStream::from(socket))
+    }
+
+    pub(super) fn socket(&self) -> &impl AsRawSocket {
+        &self.0
+    }
+
     /// The stream as the type that holds it, for tokio to take up.
     #[cfg(feature = "async")]
     pub(super) fn into_inner(self) -> TcpStream {
@@ -189,6 +204,28 @@ impl Write for &UnixStream {
     }
 }
 
+/// The next connection of a listening socket.
+pub(super) fn accept_on(listener: &impl AsRawSocket) -> io::Result<UnixStream> {
+    // SAFETY: takes a connection off a socket held by the caller; it is
+    // owned from here on.
+    let stream = unsafe {
+        let s = accept(
+            listener.as_raw_socket() as SOCKET,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        );
+        if s == INVALID_SOCKET {
+            return Err(last_error());
+        }
+        // No program started holds it, as one `socket` makes.
+        SetHandleInformation(s as HANDLE, HANDLE_FLAG_INHERIT, 0);
+        TcpStream::from_raw_socket(s as RawSocket)
+    };
+    // Winsock gives it the listener's own mode, where Unix's blocks.
+    stream.set_nonblocking(false)?;
+    Ok(UnixStream(stream))
+}
+
 /// Where a connection came from, which Windows never says.
 #[derive(Debug)]
 pub struct SocketAddr(());
@@ -199,6 +236,20 @@ pub struct SocketAddr(());
 pub struct UnixListener(OwnedSocket);
 
 impl UnixListener {
+    pub(super) fn from_socket(socket: OwnedSocket) -> UnixListener {
+        UnixListener(socket)
+    }
+
+    pub(super) fn socket(&self) -> &OwnedSocket {
+        &self.0
+    }
+
+    /// The socket as the type tokio waits on any of Winsock's with.
+    #[cfg(feature = "async")]
+    pub(super) fn into_inner(self) -> TcpStream {
+        TcpStream::from(self.0)
+    }
+
     pub fn bind(path: impl AsRef<Path>) -> io::Result<UnixListener> {
         let addr = address(path.as_ref())?;
         let socket = socket()?;
@@ -219,22 +270,7 @@ impl UnixListener {
     }
 
     pub fn accept(&self) -> io::Result<(UnixStream, SocketAddr)> {
-        // SAFETY: takes a connection off a socket held here; it is owned
-        // from here on.
-        let stream = unsafe {
-            let s = accept(
-                self.0.as_raw_socket() as SOCKET,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-            );
-            if s == INVALID_SOCKET {
-                return Err(last_error());
-            }
-            TcpStream::from_raw_socket(s as RawSocket)
-        };
-        // Winsock gives it the listener's own mode, where Unix's blocks.
-        stream.set_nonblocking(false)?;
-        Ok((UnixStream(stream), SocketAddr(())))
+        accept_on(&self.0).map(|stream| (stream, SocketAddr(())))
     }
 
     pub fn incoming(&self) -> impl Iterator<Item = io::Result<UnixStream>> + '_ {

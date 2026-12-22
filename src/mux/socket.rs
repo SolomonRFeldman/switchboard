@@ -479,13 +479,11 @@ pub fn locked(dir: &Path) -> bool {
 /// build the server replaces itself with (src/mux/upgrade.rs): the lock
 /// belongs to the open file, so the new build holds it from the start and
 /// no other server can take it in between.
-#[cfg(unix)]
-pub fn lock_fd() -> Option<std::os::fd::RawFd> {
-    LOCKS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .first()
-        .map(std::os::fd::AsRawFd::as_raw_fd)
+/// Windows' belongs to the process, so there is none to hand over there.
+pub fn lock_fd() -> Option<i32> {
+    use switchboard_sys::handles::Numbered;
+    let locks = LOCKS.lock().unwrap_or_else(|e| e.into_inner());
+    locks.first().map(Numbered::number).filter(|_| cfg!(unix))
 }
 
 /// The listening socket and the lock a server handed over, by descriptor,
@@ -493,32 +491,55 @@ pub fn lock_fd() -> Option<std::os::fd::RawFd> {
 /// kept for the process's life, the socket listening on as it was, so no
 /// connection made meanwhile was refused. Like `bind`, it must be called on
 /// a tokio runtime.
-#[cfg(unix)]
-pub fn adopt(
-    listener: std::os::fd::RawFd,
-    lock: Option<std::os::fd::RawFd>,
-) -> Result<switchboard_sys::aio::UnixListener> {
-    use std::os::fd::FromRawFd;
+pub fn adopt(listener: i32, lock: Option<i32>) -> Result<switchboard_sys::aio::UnixListener> {
     if tokio::runtime::Handle::try_current().is_err() {
         bail!("the server's socket can only be taken up on a tokio runtime");
     }
-    if let Some(lock) = lock.filter(|fd| super::pty::is_open(*fd)) {
-        let _ = super::pty::set_cloexec(lock, true);
-        // SAFETY: the descriptor was handed over open, and nothing else here
-        // owns it.
-        let file = unsafe { File::from_raw_fd(lock) };
-        LOCKS.lock().unwrap_or_else(|e| e.into_inner()).push(file);
+    if let Some(lock) = take_up_lock(lock)? {
+        LOCKS.lock().unwrap_or_else(|e| e.into_inner()).push(lock);
     }
     if !super::pty::is_open(listener) {
         bail!("the listening socket handed over (descriptor {listener}) isn't open");
     }
     super::pty::set_cloexec(listener, true).context("taking up the listening socket")?;
-    // SAFETY: as above.
-    let std = unsafe { switchboard_sys::net::UnixListener::from_raw_fd(listener) };
+    // SAFETY: the descriptor was handed over open, and nothing else here
+    // owns it.
+    let std = unsafe { switchboard_sys::handles::listener(listener) }
+        .context("taking up the listening socket")?;
     std.set_nonblocking(true)
         .context("taking up the listening socket")?;
     switchboard_sys::aio::UnixListener::from_std(std).context("taking up the listening socket")
 }
+
+#[cfg(unix)]
+fn take_up_lock(lock: Option<i32>) -> Result<Option<File>> {
+    use std::os::fd::FromRawFd;
+    Ok(lock.filter(|fd| super::pty::is_open(*fd)).map(|lock| {
+        let _ = super::pty::set_cloexec(lock, true);
+        // SAFETY: the descriptor was handed over open, and nothing else here
+        // owns it.
+        unsafe { File::from_raw_fd(lock) }
+    }))
+}
+
+/// The lock of the server handing over, once it has ended, which it does as
+/// soon as the handover is read: from then on nothing else reads its panes
+/// and terminals.
+#[cfg(windows)]
+fn take_up_lock(_none: Option<i32>) -> Result<Option<File>> {
+    let path = crate::paths::state_dir().join("server.lock");
+    let deadline = Instant::now() + LOCK_WAIT;
+    loop {
+        match take_lock(&path) {
+            Ok(lock) => return Ok(Some(lock)),
+            Err(e) if Instant::now() >= deadline => return Err(e),
+            Err(_) => std::thread::sleep(Duration::from_millis(5)),
+        }
+    }
+}
+
+#[cfg(windows)]
+const LOCK_WAIT: Duration = Duration::from_secs(20);
 
 /// Serializes the tests, here and in the other parts of `mux`, that change
 /// the environment, since tests run on parallel threads and the environment
