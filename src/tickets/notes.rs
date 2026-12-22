@@ -17,6 +17,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
+use switchboard_sys::RealPath as _;
 
 use regex::Regex;
 
@@ -112,7 +113,7 @@ pub(crate) fn note_file(dir: &Path, note: &str) -> Result<PathBuf, String> {
         .into_iter()
         .find(|f| f.is_file())
         .ok_or_else(|| format!("no note at {}", given.display()))?;
-    let real = found.canonicalize().map_err(|e| e.to_string())?;
+    let real = found.real_path().map_err(|e| e.to_string())?;
     let inside = real
         .strip_prefix(dir)
         .ok()
@@ -277,7 +278,7 @@ pub fn plan_notes(notes: &Path, text: &str) -> HashMap<String, PlanNote> {
                 .map(|text| plan_body(&text));
             let file = found
                 .and_then(|file| file.strip_prefix(notes).ok())
-                .map(|rel| rel.to_string_lossy().into_owned());
+                .map(crate::util::slashed);
             (first, PlanNote { name, text, file })
         })
         .collect()
@@ -852,7 +853,7 @@ pub fn notes_newest_first(notes: &Path) -> Vec<String> {
     found
         .into_iter()
         .filter_map(|(_, p)| {
-            let rel = p.strip_prefix(notes).ok()?.to_string_lossy().into_owned();
+            let rel = crate::util::slashed(p.strip_prefix(notes).ok()?);
             Some(rel.strip_suffix(".md").unwrap_or(&rel).to_string())
         })
         .collect()

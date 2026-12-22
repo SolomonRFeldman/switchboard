@@ -30,10 +30,17 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// Writes `text` to `path` as a program, making its folder; gives the path.
+/// Writes `text` to `path` as a program, making its folder; gives what to
+/// start: the path, or on Windows the `.cmd` beside it.
 pub fn install(path: &Path, text: &str) -> PathBuf {
     install_all(&[(path.to_path_buf(), text.to_string())]);
-    path.to_path_buf()
+    if cfg!(windows) {
+        let mut cmd = path.as_os_str().to_owned();
+        cmd.push(".cmd");
+        cmd.into()
+    } else {
+        path.to_path_buf()
+    }
 }
 
 /// Writes each of `programs` (a path and its text) as a program, making
@@ -45,6 +52,7 @@ pub fn install(path: &Path, text: &str) -> PathBuf {
 /// execs. The texts are staged in a folder of their own, never run, and the
 /// child copies each into a new file (the old one taken away first, so a
 /// copy still running is left alone) and makes it executable.
+#[cfg(unix)]
 pub fn install_all(programs: &[(PathBuf, String)]) {
     use std::sync::atomic::{AtomicU32, Ordering};
     static NEXT: AtomicU32 = AtomicU32::new(0);
@@ -73,6 +81,44 @@ pub fn install_all(programs: &[(PathBuf, String)]) {
     let _ = fs::remove_dir_all(&staging);
     let paths: Vec<&PathBuf> = programs.iter().map(|(path, _)| path).collect();
     assert!(status.success(), "couldn't install {paths:?}");
+}
+
+/// `install_all` on Windows, where a script runs only through a program its
+/// name's ending says: each is a `.cmd` beside the script that hands it to
+/// the `sh` git brings, which everyone who builds Switchboard has.
+#[cfg(windows)]
+pub fn install_all(programs: &[(PathBuf, String)]) {
+    for (path, text) in programs {
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir).unwrap();
+        }
+        fs::write(path, text).unwrap();
+        let mut cmd = path.clone().into_os_string();
+        cmd.push(".cmd");
+        let script = path.file_name().unwrap().to_string_lossy();
+        fs::write(
+            cmd,
+            format!("@\"{}\" \"%~dp0{script}\" %*\r\n", git_sh().display()),
+        )
+        .unwrap();
+    }
+}
+
+/// The `sh` that comes with git, found from where git keeps its programs.
+#[cfg(windows)]
+fn git_sh() -> &'static Path {
+    static SH: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    SH.get_or_init(|| {
+        let out = std::process::Command::new("git")
+            .arg("--exec-path")
+            .output()
+            .expect("git");
+        let at = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+        at.ancestors()
+            .map(|dir| dir.join("bin").join("sh.exe"))
+            .find(|sh| sh.is_file())
+            .expect("git's sh")
+    })
 }
 
 /// `text` quoted for sh, as one word whatever it holds.

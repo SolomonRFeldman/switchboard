@@ -29,9 +29,9 @@
 
 use std::collections::HashMap;
 use std::ffi::OsString;
-use std::os::unix::ffi::OsStringExt;
 use std::path::PathBuf;
 use std::sync::Arc;
+use switchboard_sys::ffi::OsStringExt;
 
 use serde::{Deserialize, Serialize};
 
@@ -460,8 +460,18 @@ mod tests {
         }
     }
 
+    /// `path` as an absolute one here: Windows' name a drive.
+    fn file(path: &str) -> String {
+        let drive = if cfg!(windows) && path.starts_with('/') {
+            "C:"
+        } else {
+            ""
+        };
+        format!("{drive}{path}")
+    }
+
     fn transmit(keys: &str, path: &str) -> Vec<u8> {
-        format!("\x1b_G{keys};{}\x1b\\", util::base64(path.as_bytes())).into_bytes()
+        format!("\x1b_G{keys};{}\x1b\\", util::base64(file(path).as_bytes())).into_bytes()
     }
 
     #[test]
@@ -476,7 +486,10 @@ mod tests {
             (b'T', Some(4242), b'f', 100, Some(30), Some(7))
         );
         assert!(c.virtual_placement && !c.more);
-        assert_eq!(util::unbase64(&c.payload).unwrap(), b"/tmp/n/a.png");
+        assert_eq!(
+            util::unbase64(&c.payload).unwrap(),
+            file("/tmp/n/a.png").as_bytes()
+        );
         let d = parse(b"\x1b_Ga=d,d=I,i=9,q=2\x1b\\").unwrap();
         assert_eq!((d.action, d.delete, d.id), (b'd', b'I', Some(9)));
         assert!(d.payload.is_empty());
@@ -498,7 +511,7 @@ mod tests {
         assert_eq!(
             (&a.given, a.placed, a.cols, a.rows, a.serial),
             (
-                &Given::Path(PathBuf::from("/tmp/a.png")),
+                &Given::Path(PathBuf::from(file("/tmp/a.png"))),
                 true,
                 Some(4),
                 Some(2),
@@ -554,7 +567,7 @@ mod tests {
         assert_eq!(
             (&one.given, one.placed, one.cols, one.serial, &one.look),
             (
-                &Given::Path(PathBuf::from("/tmp/1.png")),
+                &Given::Path(PathBuf::from(file("/tmp/1.png"))),
                 true,
                 Some(2),
                 102,

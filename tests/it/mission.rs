@@ -11,10 +11,11 @@
 //! waiting on you answers its prompt. `/` searches a card's menu.
 
 use crate::common;
+use switchboard_sys::RealPath as _;
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+use switchboard_sys::fs::PermissionsExt;
 
 use common::stand_in::Claude;
 use common::{TestClient, TestServer};
@@ -971,12 +972,12 @@ fn reopen_lists_the_worktrees_no_tab_has_open_and_its_menus_open_and_remove_them
     client.type_text("\x1b");
     menu(&mut client, "feat-opened");
     client.type_text("\r");
-    let want = opened.canonicalize().unwrap();
+    let want = opened.real_path().unwrap();
     wait_list(&server, "a tab in the worktree", |l| {
         tabs(l).iter().any(|t| {
             t["path"]
                 .as_str()
-                .is_some_and(|p| std::path::Path::new(p).canonicalize().ok() == Some(want.clone()))
+                .is_some_and(|p| std::path::Path::new(p).real_path().ok() == Some(want.clone()))
         })
     });
     // M-j still picks an open tab, its view named Map in UX 2.0's bar.
@@ -5620,8 +5621,8 @@ fn the_tabs_view_follows_the_sidebar_s_repository_filter() {
         git(dir, &["init", "-q"]);
         git(dir, &["commit", "-q", "--allow-empty", "-m", "start"]);
     }
-    let alpha = alpha.canonicalize().unwrap();
-    let beta = beta.canonicalize().unwrap();
+    let alpha = alpha.real_path().unwrap();
+    let beta = beta.real_path().unwrap();
     let mut client = server.attach(160, 40);
     client.wait_text("$");
     server.ok(&[

@@ -50,8 +50,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+use switchboard_sys::aio::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::io::AsyncWriteExt;
-use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::sync::{mpsc, oneshot};
 
 use super::PaneId;
@@ -926,6 +926,7 @@ mod tests {
         )
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_terminal_slow_to_read_holds_one_frame_s_shared_memory_removed_once_it_goes() {
         let mut unread = Unread::default();

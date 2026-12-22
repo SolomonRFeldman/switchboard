@@ -6,6 +6,7 @@
 //! on 127.0.0.1.
 
 use crate::common;
+use switchboard_sys::RealPath as _;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -1121,10 +1122,7 @@ fn a_tab_with_a_tab_dir_is_named_from_it_and_forgets_it_when_handed_over() {
             worktree.to_str().unwrap(),
         ],
     );
-    let (main, worktree) = (
-        main.canonicalize().unwrap(),
-        worktree.canonicalize().unwrap(),
-    );
+    let (main, worktree) = (main.real_path().unwrap(), worktree.real_path().unwrap());
 
     let mut client = server.attach(100, 30);
     client.wait_text("$");
@@ -1457,10 +1455,10 @@ fn claude_s_statusline_draws_its_tab_s_hue() {
 fn a_new_tab_from_home_starts_in_the_chosen_folder() {
     let server =
         TestServer::start_with_settings(r#"{"notifications": false, "new_tab_home": "~/code"}"#);
-    let home = server.home.canonicalize().unwrap();
+    let home = server.home.real_path().unwrap();
     let elsewhere = server.dir.path().join("elsewhere");
     std::fs::create_dir_all(&elsewhere).unwrap();
-    let elsewhere = elsewhere.canonicalize().unwrap();
+    let elsewhere = elsewhere.real_path().unwrap();
     let mut client = server.attach(100, 30);
     client.wait_text("$");
 

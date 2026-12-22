@@ -23,6 +23,7 @@
 //! The checks and the swap are the plugin API's `release`; these are
 //! Switchboard's, by its binary's name.
 
+#[cfg(test)]
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -60,13 +61,13 @@ pub fn says_version(binary: &Path) -> Result<String> {
 /// points at is the one replaced.
 pub fn installed_binary() -> Result<PathBuf> {
     let exe = crate::util::exe().context("couldn't find the running switchboard")?;
-    Ok(fs::canonicalize(&exe).unwrap_or(exe))
+    Ok(switchboard_sys::canonicalize(&exe).unwrap_or(exe))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
+    use switchboard_sys::fs::PermissionsExt;
 
     #[test]
     fn only_the_release_keys_signature_counts() {
@@ -217,6 +218,7 @@ mod tests {
         crate::stand_in::Release::new(version).script().into_bytes()
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_binary_that_runs_takes_the_old_ones_place() {
         let dir = temp("ok");

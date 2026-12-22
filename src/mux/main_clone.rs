@@ -10,6 +10,7 @@
 //! clone's own is a directory.
 
 use std::path::{Path, PathBuf};
+use switchboard_sys::RealPath as _;
 
 /// The main worktree of the clone `checkout` belongs to (`checkout` itself
 /// when it is the main one), or `None` when `checkout` isn't in git or its
@@ -23,7 +24,7 @@ pub fn of(checkout: &Path) -> Option<PathBuf> {
     let gitdir = text.lines().find_map(|l| l.strip_prefix("gitdir:"))?.trim();
     let gitdir = checkout.join(gitdir);
     let common = std::fs::read_to_string(gitdir.join("commondir")).ok()?;
-    let common = gitdir.join(common.trim()).canonicalize().ok()?;
+    let common = gitdir.join(common.trim()).real_path().ok()?;
     if common.file_name()? != ".git" {
         return None;
     }
@@ -48,7 +49,7 @@ mod tests {
             &main,
             &["worktree", "add", "-q", "-b", "item", wt.to_str().unwrap()],
         );
-        let main = main.canonicalize().unwrap();
+        let main = main.real_path().unwrap();
         assert_eq!(of(&main), Some(main.clone()));
         assert_eq!(of(&wt), Some(main.clone()));
         assert_eq!(of(&dir), None, "not in git");

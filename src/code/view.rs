@@ -730,10 +730,6 @@ impl Drop for Term {
 /// Set by SIGHUP or SIGTERM: the viewer ends at the next turn of its loop.
 static ENDED: AtomicBool = AtomicBool::new(false);
 
-extern "C" fn on_signal(_: libc::c_int) {
-    ENDED.store(true, Ordering::Relaxed);
-}
-
 /// `<file>[:<line>]`: the file and the line to open at.
 pub fn parse_arg(arg: &str) -> (PathBuf, Option<usize>) {
     if let Some((file, line)) = arg.rsplit_once(':')
@@ -763,12 +759,7 @@ pub fn run(path: PathBuf, line: Option<usize>) -> ExitCode {
     if let Some(line) = line {
         viewer.open_at(line);
     }
-    for signal in [libc::SIGHUP, libc::SIGTERM] {
-        // SAFETY: a handler that only stores to an atomic.
-        unsafe {
-            libc::signal(signal, on_signal as *const () as libc::sighandler_t);
-        }
-    }
+    switchboard_sys::process::on_end(false, |_| ENDED.store(true, Ordering::Relaxed));
     let term = match Term::enter() {
         Ok(t) => t,
         Err(e) => {

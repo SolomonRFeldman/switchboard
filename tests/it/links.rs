@@ -52,7 +52,7 @@ fn only_the_places_that_say_so_open_a_link() {
     let offending: Vec<String> = files
         .iter()
         .filter_map(|f| {
-            let name = f.strip_prefix(root).unwrap().to_string_lossy().into_owned();
+            let name = switchboard::util::slashed(f.strip_prefix(root).unwrap());
             if ALLOWED.contains(&name.as_str()) {
                 return None;
             }

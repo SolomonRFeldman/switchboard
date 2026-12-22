@@ -324,7 +324,7 @@ mod tests {
         let (mut app, rx) = told_in(&top);
         let shown = screen(&mut app).join("\n");
         assert!(shown.contains("Look for habits?"), "{shown}");
-        assert!(shown.contains("repeats code already there"), "{shown}");
+        assert!(shown.contains("repeats code already"), "{shown}");
         assert!(shown.contains("Read, Grep and Glob"), "{shown}");
         assert!(shown.contains("› No"), "No is chosen as it opens: {shown}");
         // A key pressed as it opens is taken by nothing.

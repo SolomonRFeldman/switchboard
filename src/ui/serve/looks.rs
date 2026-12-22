@@ -55,7 +55,7 @@ fn titled_copy(
     number: usize,
     now: SystemTime,
 ) -> std::io::Result<PathBuf> {
-    use std::os::unix::fs::PermissionsExt;
+    use switchboard_sys::fs::PermissionsExt;
     remove_old_copies(dir, now);
     let mut hash = DefaultHasher::new();
     file.hash(&mut hash);
@@ -69,9 +69,15 @@ fn titled_copy(
     let part = own.join(format!(".{}.part", crate::util::now_ms()));
     let made = std::fs::copy(file, &part)
         // A copy may keep the file's own time, which says nothing of its age here.
-        .and_then(|_| std::fs::File::open(&part)?.set_modified(now))
+        .and_then(|_| switchboard_sys::fs::set_modified(&part, now))
         .and_then(|()| std::fs::set_permissions(&part, std::fs::Permissions::from_mode(0o400)))
-        .and_then(|()| std::fs::rename(&part, &copy));
+        .and_then(|()| {
+            // Windows replaces no read-only file, as an earlier copy is.
+            if cfg!(windows) {
+                let _ = std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o600));
+            }
+            std::fs::rename(&part, &copy)
+        });
     if let Err(e) = made {
         let _ = std::fs::remove_file(&part);
         // Refused while it holds an earlier copy.
@@ -83,7 +89,7 @@ fn titled_copy(
 
 /// A folder only you can read, as the files copied into it may be.
 fn make_private(dir: &Path) -> std::io::Result<()> {
-    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    use switchboard_sys::fs::{DirBuilderExt, PermissionsExt};
     std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
@@ -186,7 +192,7 @@ impl Server {
             for kept in kept {
                 // Held to what `look` checks, links followed again, since
                 // a file may have changed since it was shown.
-                let Ok(file) = kept.canonicalize() else {
+                let Ok(file) = switchboard_sys::canonicalize(&kept) else {
                     continue;
                 };
                 if !file.is_file()

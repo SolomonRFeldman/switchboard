@@ -11,6 +11,7 @@
 
 use crate::settings::Key;
 use std::path::PathBuf;
+use switchboard_sys::RealPath as _;
 
 use serde_json::{Value, json};
 
@@ -333,7 +334,7 @@ impl Routines {
         let dir = PathBuf::from(&r.dir);
         let in_review = crate::trust::in_review_dir(&dir)
             || dir
-                .canonicalize()
+                .real_path()
                 .is_ok_and(|real| crate::trust::in_review_dir(&real));
         if in_review {
             self.record(ctx, r, not_run(due, Outcome::Refused, UNTRUSTED));
@@ -840,7 +841,7 @@ impl Routines {
         };
         let typed = draft.dir.trim();
         let dir = match typed.strip_prefix('~') {
-            Some(rest) if rest.is_empty() || rest.starts_with('/') => {
+            Some(rest) if rest.is_empty() || rest.starts_with(std::path::is_separator) => {
                 crate::paths::home().join(rest.trim_start_matches('/'))
             }
             _ => PathBuf::from(typed),

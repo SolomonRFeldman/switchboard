@@ -161,6 +161,7 @@ fn notes_command(sidebar: Option<bool>, note: Option<&str>, said: Option<&str>) 
         .ok()
         .filter(|c| !c.is_empty())
     {
+        Some(line) if cfg!(windows) => command.extend(crate::pwsh::only(&line, &[])),
         Some(line) => command.extend(["sh".to_string(), "-c".into(), line]),
         None => command.extend([exe(), "notes".into()]),
     }
@@ -612,7 +613,7 @@ impl Notes {
                 let dir = store::notes_dir();
                 let text = std::fs::read_to_string(dir.join(&note)).ok()?;
                 let file = crate::tickets::notes::item_plan_file(&dir, &text, &item)?;
-                let rel = file.strip_prefix(&dir).ok()?.to_string_lossy().into_owned();
+                let rel = crate::util::slashed(file.strip_prefix(&dir).ok()?);
                 Some(rel)
             },
             move |server, found| {

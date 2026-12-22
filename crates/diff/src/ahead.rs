@@ -36,7 +36,9 @@ const GIVE_UP: Duration = Duration::from_secs(330);
 fn state_file(git_dir: &Path) -> PathBuf {
     paths::state_dir()
         .join("diff-story-ahead")
-        .join(git_dir.to_string_lossy().replace('/', "%"))
+        .join(switchboard_plugin_api::sdk::as_file_name(
+            &git_dir.to_string_lossy(),
+        ))
 }
 
 /// The lock that keeps a worktree to one run at a time, taken away however

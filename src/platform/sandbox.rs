@@ -244,6 +244,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     /// Where a rule naming `needle` is, by line, the last matching winning.
     fn at(profile: &str, needle: &str) -> usize {
         profile
@@ -252,6 +253,7 @@ mod tests {
             .unwrap_or_else(|| panic!("{needle} in\n{profile}"))
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_sealed_try_reads_and_writes_its_home_and_reaches_nothing_of_yours() {
         let p = profile(&rules(false));
@@ -303,6 +305,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn nothing_is_left_in_tmp_for_a_program_of_yours_to_find_and_cargo_never_sees_yours() {
         let p = profile(&rules(false));
@@ -359,6 +362,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn without_run_it_never_writes_your_tests_homes() {
         let rule = "(regex #\"^/private/tmp/[A-Za-z][A-Za-z0-9_-]*-[0-9]+-[0-9]+(/|$)\")";

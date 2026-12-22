@@ -7,6 +7,7 @@ use std::io::Write;
 use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
+use switchboard_sys::RealPath as _;
 
 use crate::common::{TestClient, TestServer};
 use switchboard::behavior_map::history;
@@ -108,7 +109,7 @@ fn event_refuses_a_line_that_is_no_event_and_leaves_the_history() {
     assert!(String::from_utf8_lossy(&out.stdout).contains("Recorded event 2"));
 
     let (_, out, _) = server.run_binary(&["behavior-map", "path", &task.to_string_lossy()]);
-    assert_eq!(out.trim(), file.canonicalize().unwrap().to_string_lossy());
+    assert_eq!(out.trim(), file.real_path().unwrap().to_string_lossy());
 }
 
 #[test]

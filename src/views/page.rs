@@ -24,6 +24,7 @@ use crate::settings::Key;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::LazyLock;
+use switchboard_sys::RealPath as _;
 
 use regex::Regex;
 use serde_json::Value;
@@ -148,8 +149,8 @@ pub fn note_path(url: &str, notes: &Path) -> Result<PathBuf, String> {
     let file = PathBuf::from(percent_decode(
         url.strip_prefix("file://").ok_or_else(refuse)?,
     ));
-    let real = file.canonicalize().map_err(|_| refuse())?;
-    let notes = notes.canonicalize().map_err(|_| refuse())?;
+    let real = file.real_path().map_err(|_| refuse())?;
+    let notes = notes.real_path().map_err(|_| refuse())?;
     let hidden = real
         .strip_prefix(&notes)
         .map_err(|_| refuse())?
@@ -505,7 +506,7 @@ mod tests {
         let url = format!("file://{}/Work/Carl%27s%20%28draft%29.md", notes.display());
         assert_eq!(
             note_path(&url, &notes).unwrap(),
-            notes.join("Work/Carl's (draft).md").canonicalize().unwrap()
+            notes.join("Work/Carl's (draft).md").real_path().unwrap()
         );
         let trash = format!("file://{}/.trash/Gone.md", notes.display());
         assert!(note_path(&trash, &notes).is_err());

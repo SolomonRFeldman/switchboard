@@ -194,6 +194,7 @@ fn respawn(pane: &str, dir: Option<&str>, program: &str, args: &[String]) -> any
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     #[test]
     fn worktree_functions_are_defined_and_anything_else_runs_as_it_is() {
         let wt = command_for(

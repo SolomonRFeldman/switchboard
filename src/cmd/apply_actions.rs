@@ -40,6 +40,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
+use switchboard_sys::RealPath as _;
 
 use regex::Regex;
 use serde_json::Value;
@@ -443,8 +444,8 @@ pub fn main(args: Vec<String>) -> ExitCode {
 /// without trusted-dirs: a fork's clone elsewhere looks the same to `dev`,
 /// and its origin's branches would pass as yours.
 fn is_own_switchboard(repo: &Path) -> bool {
-    let own = paths::home_join("switchboard").canonicalize().ok();
-    own.is_some() && repo.canonicalize().ok() == own && crate::dev::is_switchboard_clone(repo)
+    let own = paths::home_join("switchboard").real_path().ok();
+    own.is_some() && repo.real_path().ok() == own && crate::dev::is_switchboard_clone(repo)
 }
 
 /// What the range `<from>..<to>` of the clone `repo` needs to take effect,
@@ -505,7 +506,7 @@ pub fn apply_main(args: Vec<String>) -> ExitCode {
 /// crates are the ones `Cargo.lock` names.
 fn install(repo: &Path) -> Result<String, String> {
     let repo = repo
-        .canonicalize()
+        .real_path()
         .map_err(|e| format!("{}: {e}", repo.display()))?;
     // Someone else's PR, checked out untrusted, whatever trusted-dirs says.
     if crate::trust::is_untrusted(&repo) {
@@ -566,7 +567,7 @@ fn install(repo: &Path) -> Result<String, String> {
     }
     let build = repo.join("target/release/switchboard");
     let target = update::install::installed_binary().map_err(|e| e.to_string())?;
-    let same = build.canonicalize().ok() == target.canonicalize().ok();
+    let same = build.real_path().ok() == target.real_path().ok();
     let version = if same {
         update::install::says_version(&target).map_err(|e| e.to_string())?
     } else {

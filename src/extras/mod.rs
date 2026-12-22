@@ -275,7 +275,12 @@ pub fn is_vim(command: &str) -> bool {
 /// in it. Vim itself takes only `C-w` (`is_vim`): no navigator of
 /// Switchboard's runs in it to hand the M-arrows back.
 pub fn takes_pane_keys(args: &[String]) -> bool {
-    let name = |a: &String| a.rsplit('/').next().unwrap_or(a).to_string();
+    let name = |a: &String| {
+        a.rsplit(std::path::is_separator)
+            .next()
+            .unwrap_or(a)
+            .to_string()
+    };
     match args {
         [program, app, ..] if name(program) == "switchboard" => app == "diff" || app == "notes",
         _ => false,

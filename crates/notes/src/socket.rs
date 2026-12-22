@@ -32,10 +32,10 @@
 //! `palette` gave them, looked up again where the app is when it comes.
 
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Sender, channel};
 use std::time::Duration;
+use switchboard_sys::net::{UnixListener, UnixStream};
 
 use anyhow::{Context, Result, bail};
 

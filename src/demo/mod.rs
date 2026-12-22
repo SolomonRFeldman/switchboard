@@ -61,11 +61,11 @@ pub mod usage;
 mod views;
 
 use std::fs;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
+use switchboard_sys::fs::{DirBuilderExt, PermissionsExt};
+use switchboard_sys::net::UnixStream;
 
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Map, Value, json};
@@ -154,16 +154,15 @@ pub fn running() -> bool {
 pub fn root() -> PathBuf {
     let root = match std::env::var_os("SWITCHBOARD_DEMO_ROOT") {
         Some(r) if !r.is_empty() => PathBuf::from(r),
+        _ if cfg!(windows) => std::env::temp_dir(),
         _ => PathBuf::from("/tmp"),
     };
-    fs::canonicalize(&root).unwrap_or(root)
+    switchboard_sys::canonicalize(&root).unwrap_or(root)
 }
 
 /// Your demo's home in `root`: `sb-demo-<uid>`.
 pub fn home_in(root: &Path) -> PathBuf {
-    // SAFETY: geteuid only reads the process's user id.
-    let uid = unsafe { libc::geteuid() };
-    root.join(format!("sb-demo-{uid}"))
+    root.join(format!("sb-demo-{}", switchboard_sys::user_id()))
 }
 
 /// The demo's server's socket.
@@ -188,12 +187,10 @@ pub fn check_home(home: &Path) -> Result<()> {
     let Ok(meta) = home.symlink_metadata() else {
         return Ok(());
     };
-    // SAFETY: geteuid only reads the process's user id.
-    let me = unsafe { libc::geteuid() };
     if meta.file_type().is_symlink() {
         bail!("{} is a link; remove it to run the demo", home.display());
     }
-    if !meta.is_dir() || meta.uid() != me {
+    if !meta.is_dir() || !switchboard_sys::is_yours(&meta) {
         bail!(
             "{} isn't a folder of yours; remove it to run the demo",
             home.display()
@@ -613,10 +610,7 @@ pub fn env(home: &Path, services: &Services) -> Vec<(String, String)> {
         .collect();
     let set = [
         ("HOME", home.to_string_lossy().into_owned()),
-        (
-            "PATH",
-            format!("{}:{}", home.join(".local/bin").display(), base_path()),
-        ),
+        ("PATH", crate::cmd::try_::try_path(home, home, &base_path())),
         ("TMPDIR", "/tmp/".to_string()),
         (
             "NOTES_DIR",
@@ -708,17 +702,7 @@ pub fn start_services(home: &Path, bin: &Path) -> Result<Services> {
 /// A process in a session of its own, so it outlives the terminal that
 /// started it, as the try's server does.
 pub fn detach(c: &mut Command) {
-    use std::os::unix::process::CommandExt;
-    // SAFETY: setsid is async-signal-safe, so it may run between fork and
-    // exec; a child just forked is no process group leader, so it succeeds.
-    unsafe {
-        c.pre_exec(|| {
-            if libc::setsid() == -1 {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
+    switchboard_sys::process::detach(c);
 }
 
 /// Runs the services in this process until it is ended: each answers with
@@ -854,10 +838,7 @@ pub fn stop_services(home: &Path) -> Result<()> {
             .is_some_and(|args| args.iter().any(|a| a == "demo-services"))
     };
     if let Some(pid) = pid.filter(|p| *p > 1 && ours(*p)) {
-        // SAFETY: kill only sends a signal; a pid that is gone is an error.
-        unsafe {
-            libc::kill(pid as libc::pid_t, libc::SIGTERM);
-        }
+        switchboard_sys::process::terminate(pid);
         // Ended before its home is laid out again, which it writes into.
         let deadline = Instant::now() + Duration::from_secs(5) * tour::patience();
         while ours(pid) {

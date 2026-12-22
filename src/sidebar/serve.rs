@@ -113,11 +113,7 @@ fn theme() -> Theme {
 
 /// A process's group, one call to the kernel; `None` for one gone.
 fn process_group(pid: u32) -> Option<u32> {
-    let pid = libc::pid_t::try_from(pid).ok().filter(|p| *p > 0)?;
-    // SAFETY: getpgid only reads the kernel's process table; a pid that
-    // isn't there is an error, not undefined.
-    let group = unsafe { libc::getpgid(pid) };
-    u32::try_from(group).ok().filter(|g| *g > 0)
+    crate::mux::procinfo::group_now(pid)
 }
 
 /// Marks the tabs of another repository than `repo` `elsewhere`, for

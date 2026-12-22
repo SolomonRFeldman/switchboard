@@ -97,7 +97,9 @@ pub fn safe_ref(name: &str) -> bool {
 fn base_cache(git_dir: &Path) -> PathBuf {
     paths::cache_dir()
         .join("diff-base")
-        .join(git_dir.to_string_lossy().replace('/', "%"))
+        .join(switchboard_plugin_api::sdk::as_file_name(
+            &git_dir.to_string_lossy(),
+        ))
 }
 
 /// Forgets the base kept for a worktree (by its git directory), so the next

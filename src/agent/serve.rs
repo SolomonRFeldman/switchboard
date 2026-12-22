@@ -222,7 +222,7 @@ impl Server {
             && let Some(dir) = payload
                 .get("cwd")
                 .and_then(Value::as_str)
-                .filter(|d| d.starts_with('/'))
+                .filter(|d| std::path::Path::new(d).is_absolute())
             && let Some(group) = self.panes.get(&pane).and_then(|s| s.pane.foreground_pgid())
             && self.agents.moved(pane, group, std::path::Path::new(dir))
         {
@@ -1167,11 +1167,7 @@ fn cursor_on_a_choice(screen: &str) -> bool {
 /// pane reads no pane's whole process list; `None` when it can't be read,
 /// and the processes are read instead.
 fn process_group(pid: u32) -> Option<u32> {
-    let pid = libc::pid_t::try_from(pid).ok().filter(|p| *p > 0)?;
-    // SAFETY: getpgid only reads the kernel's process table; a pid that
-    // isn't there is an error, not undefined.
-    let group = unsafe { libc::getpgid(pid) };
-    u32::try_from(group).ok().filter(|g| *g > 0)
+    crate::mux::procinfo::group_now(pid)
 }
 
 /// Whether an `@pinned` value is set, as tmux's `#{@pinned}` read it: not
@@ -1184,7 +1180,7 @@ fn pinned(value: &str) -> bool {
 /// repository's `.claude/worktrees/` (agent-state.sh's
 /// `*/.claude/worktrees/*`).
 fn in_worktree(dir: &std::path::Path) -> bool {
-    dir.to_string_lossy().contains("/.claude/worktrees/")
+    crate::util::slashed(dir).contains("/.claude/worktrees/")
 }
 
 /// The question before a tab's menu has it land without asking, naming

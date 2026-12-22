@@ -12,6 +12,8 @@ path = "src/lib.rs"
 
 # Pure-Rust crates only, as the workspace's root says.
 [dependencies]
+# What it asks of the system by Unix's names, on Windows too (crates/sys).
+switchboard-sys = { path = "../sys" }
 libc = "0.2"
 regex = "1"
 # What a box closes with, as JSON (`form::close_with`).

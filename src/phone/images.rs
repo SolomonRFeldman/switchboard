@@ -139,7 +139,7 @@ pub fn keep_copy(dir: &Path, file: &Path) -> Option<String> {
 
 #[cfg(unix)]
 fn make_dir(dir: &Path) -> Result<()> {
-    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    use switchboard_sys::fs::{DirBuilderExt, PermissionsExt};
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
@@ -159,7 +159,7 @@ fn owner_only() -> fs::OpenOptions {
     let mut options = fs::OpenOptions::new();
     options.write(true);
     #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    switchboard_sys::fs::OpenOptionsExt::mode(&mut options, 0o600);
     options
 }
 
@@ -277,7 +277,7 @@ mod tests {
         assert_eq!(fs::read(dir.join(&name)).unwrap(), PNG);
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
+            use switchboard_sys::fs::PermissionsExt;
             let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode(&dir), 0o700);
             assert_eq!(mode(&dir.join(&name)), 0o600);

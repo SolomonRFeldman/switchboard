@@ -30,6 +30,7 @@ use crate::autopilot::Autopilot;
 use crate::settings::Key;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
+use switchboard_sys::RealPath as _;
 
 use super::AutopilotEvent;
 use super::line::{self, Act, Summary};
@@ -268,8 +269,22 @@ fn modified_ms(path: &Path) -> Option<i64> {
 
 /// What says a file changed: its modified time, size and change time
 /// (giving a note its ID keeps its modified time, but not its change time).
+#[cfg(windows)]
 fn stamp_of(path: &Path) -> Option<super::Stamp> {
-    use std::os::unix::fs::MetadataExt;
+    let m = std::fs::metadata(path).ok()?;
+    let at = |t: std::io::Result<std::time::SystemTime>| {
+        let t = t.ok()?.duration_since(UNIX_EPOCH).ok()?;
+        Some((t.as_secs() as i64, i64::from(t.subsec_nanos())))
+    };
+    let (secs, nanos) = at(m.modified())?;
+    let (changed, changed_nanos) = at(switchboard_sys::changed(path)).unwrap_or_default();
+    Some((secs, nanos, m.len(), changed, changed_nanos))
+}
+
+/// `stamp_of` on Unix.
+#[cfg(unix)]
+fn stamp_of(path: &Path) -> Option<super::Stamp> {
+    use switchboard_sys::fs::MetadataExt;
     let m = std::fs::metadata(path).ok()?;
     Some((
         m.mtime(),
@@ -1608,10 +1623,7 @@ impl Autopilot {
         mode.hands_free &= settings::is_on(Key::AUTOPILOT_HANDSFREE);
         self.autopilot_notices(ctx, &mode);
         let on = settings::is_on(Key::AUTOPILOT);
-        let repo = mode
-            .repo
-            .canonicalize()
-            .unwrap_or_else(|_| mode.repo.clone());
+        let repo = mode.repo.real_path().unwrap_or_else(|_| mode.repo.clone());
         let mine = if mode.set_up() {
             self.mine(ctx, &repo)
         } else {

@@ -7,12 +7,13 @@
 #![allow(dead_code)]
 
 use std::io::Write;
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
+use switchboard_sys::RealPath as _;
+use switchboard_sys::net::UnixStream;
 
 use switchboard::mux::proto::{self, ClientMsg, ServerMsg};
 use switchboard::ui::headless::Screen;
@@ -30,13 +31,10 @@ static NEXT: AtomicU32 = AtomicU32::new(0);
 /// starts at, so a busy machine makes a test slower rather than failed.
 /// `SWITCHBOARD_TEST_PATIENCE=<n>` sets it by hand.
 pub fn patience() -> u32 {
-    let mut load = [0f64; 3];
-    // SAFETY: getloadavg writes at most the 3 samples asked for.
-    let read = unsafe { libc::getloadavg(load.as_mut_ptr(), 3) };
     let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
     patience_from(
         std::env::var("SWITCHBOARD_TEST_PATIENCE").ok().as_deref(),
-        if read > 0 { load[0] } else { 0.0 },
+        switchboard_sys::load(),
         cores,
     )
 }
@@ -129,7 +127,7 @@ impl TempDir {
         let dir = PathBuf::from("/tmp").join(format!("{prefix}-{}-{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("a temporary directory");
-        TempDir(dir.canonicalize().expect("it is there"))
+        TempDir(dir.real_path().expect("it is there"))
     }
 
     pub fn path(&self) -> &Path {

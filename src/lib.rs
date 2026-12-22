@@ -149,6 +149,7 @@ pub mod phone;
 pub mod photos;
 pub mod platform;
 pub mod presence;
+pub mod pwsh;
 pub mod remote;
 pub mod repos;
 pub mod requests;

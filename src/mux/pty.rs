@@ -30,10 +30,11 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
 use tokio::sync::mpsc::UnboundedSender;
 
+use super::pane::HandedPane;
 use super::{PaneEvent, PaneId};
 
 /// Bytes read from the PTY at a time.
@@ -86,6 +87,25 @@ pub fn open(cmd: CommandBuilder, size: PtySize) -> Result<(OwnedFd, Option<u32>)
     drop(pair.master);
     drop(child);
     Ok((master, pid))
+}
+
+/// A terminal's master, by its descriptor.
+pub type Master = OwnedFd;
+
+/// The terminal of a pane handed over, through a copy of its descriptor,
+/// so one that can't be taken up is left open and its program goes on.
+pub fn handed(pane: &HandedPane) -> Result<Master> {
+    if !is_open(pane.fd) {
+        bail!("its terminal's descriptor {} isn't open", pane.fd);
+    }
+    let _ = set_cloexec(pane.fd, true);
+    duplicate(pane.fd).context("copying its terminal's descriptor")
+}
+
+/// Closes the descriptor handed over, once the pane holds its copy.
+pub fn taken(pane: &HandedPane) {
+    // SAFETY: handed over open (`handed`), and owned by nothing else.
+    drop(unsafe { OwnedFd::from_raw_fd(pane.fd) });
 }
 
 /// A descriptor's copy, closed on exec.
@@ -372,6 +392,25 @@ impl Shared {
 }
 
 impl Pty {
+    /// `start` for a program `open` has just started, which is hung up if
+    /// this fails.
+    pub fn spawned(
+        master: OwnedFd,
+        pid: Option<u32>,
+        id: PaneId,
+        generation: u64,
+        events: UnboundedSender<PaneEvent>,
+    ) -> io::Result<Pty> {
+        let started = Pty::start(master, pid, Vec::new(), false, id, generation, events);
+        if started.is_err()
+            && let Some(pid) = pid.and_then(|p| libc::pid_t::try_from(p).ok())
+        {
+            // SAFETY: a signal to the child just started, not yet reaped.
+            unsafe { libc::kill(pid, libc::SIGHUP) };
+        }
+        started
+    }
+
     /// Takes up a terminal: `master` (made non-blocking and closed on exec
     /// here), the program on it (`pid`), and what waits to be written to it;
     /// `hung_up` when the program had already closed it, so it is only
@@ -427,6 +466,11 @@ impl Pty {
     /// The master's descriptor, for handing it over.
     pub fn fd(&self) -> RawFd {
         self.shared.master.as_raw_fd()
+    }
+
+    /// What to hand over: the master's descriptor, which is written to too.
+    pub fn fds(&self) -> (i32, Option<i32>) {
+        (self.fd(), None)
     }
 
     /// The program's pid.

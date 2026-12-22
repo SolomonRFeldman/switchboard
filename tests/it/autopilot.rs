@@ -10,6 +10,7 @@
 //! a directory of the test's own, so nothing reads your real ones.
 
 use crate::common;
+use switchboard_sys::RealPath as _;
 
 use std::path::Path;
 use std::process::Command;
@@ -145,7 +146,7 @@ fn set_up_in(
     git(&repo, &["symbolic-ref", "HEAD", "refs/heads/main"]);
     git(&repo, &["commit", "-q", "--allow-empty", "-m", "start"]);
     git(&repo, &["branch", "team/next"]);
-    let repo = repo.canonicalize().unwrap();
+    let repo = repo.real_path().unwrap();
     std::fs::write(
         config.join("repos.json"),
         json!({ repo.join(".git").to_str().unwrap(): { "lands": "auto-merge", "tickets": "notes" } })
@@ -1008,7 +1009,7 @@ fn an_item_wt_refuses_in_its_tab_is_skipped_with_why_and_the_tab_closed() {
             "n-0123456789ab: Taken!",
         ],
     );
-    let repo = repo.canonicalize().unwrap();
+    let repo = repo.real_path().unwrap();
 
     let mut client = server.attach(100, 30);
     client.wait_text("$");
@@ -1116,7 +1117,7 @@ fn a_tab_whose_start_failed_is_closed_its_item_left_in_line_and_the_third_failur
     // An origin that can't be reached, never fetched.
     let gone = server.home.join("gone.git");
     git(&repo, &["remote", "add", "origin", gone.to_str().unwrap()]);
-    let repo = repo.canonicalize().unwrap();
+    let repo = repo.real_path().unwrap();
 
     let mut client = server.attach(100, 30);
     client.wait_text("$");
@@ -1249,7 +1250,7 @@ fn wt_and_its_claude_function_start_claude_with_the_statusline_in_a_pane() {
     );
     git(&repo, &["push", "-q", "origin", "main"]);
     git(&repo, &["fetch", "-q", "origin"]);
-    let repo = repo.canonicalize().unwrap();
+    let repo = repo.real_path().unwrap();
     std::fs::write(
         config.join("repos.json"),
         json!({ repo.join(".git").to_str().unwrap(): { "lands": "auto-merge", "tickets": "notes" } })
@@ -1392,7 +1393,7 @@ fn a_repository_is_worked_once_its_tickets_and_way_are_set() {
     git(&repo, &["symbolic-ref", "HEAD", "refs/heads/main"]);
     git(&repo, &["commit", "-q", "--allow-empty", "-m", "start"]);
     git(&repo, &["branch", "team/next"]);
-    let repo = repo.canonicalize().unwrap();
+    let repo = repo.real_path().unwrap();
     let mut client = server.attach(120, 40);
     client.wait_text("$");
     let fields = |target: &str| {
@@ -1591,7 +1592,7 @@ fn its_commands_start_change_show_and_pause_it_and_a_start_by_hand_is_refused() 
     git(&repo, &["init", "-q"]);
     git(&repo, &["symbolic-ref", "HEAD", "refs/heads/main"]);
     git(&repo, &["commit", "-q", "--allow-empty", "-m", "start"]);
-    let repo = repo.canonicalize().unwrap();
+    let repo = repo.real_path().unwrap();
     let config = server.home.join(".config/switchboard");
     std::fs::write(
         config.join("repos.json"),

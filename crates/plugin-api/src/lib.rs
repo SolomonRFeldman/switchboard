@@ -758,9 +758,9 @@ impl Here {
     pub fn text(&self, claude_dir: Option<&Path>) -> String {
         let own = claude_dir.is_some_and(|c| {
             c == self.dir
-                || std::fs::canonicalize(c)
+                || switchboard_sys::canonicalize(c)
                     .ok()
-                    .zip(std::fs::canonicalize(&self.dir).ok())
+                    .zip(switchboard_sys::canonicalize(&self.dir).ok())
                     .is_some_and(|(a, b)| a == b)
         });
         let mut lines: Vec<String> = Vec::new();
@@ -776,7 +776,7 @@ impl Here {
             let path = if own {
                 place.path.clone()
             } else {
-                self.dir.join(&place.path).display().to_string()
+                sdk::slashed(self.dir.join(&place.path))
             };
             let mut line = match &place.rev {
                 None => format!("@{path}{at}"),

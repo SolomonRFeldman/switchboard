@@ -48,11 +48,14 @@ impl Home {
         let (bin, real) = (home.join("bin"), home.join("real"));
         std::fs::create_dir_all(&bin).unwrap();
         std::fs::create_dir_all(&real).unwrap();
-        std::os::unix::fs::symlink(BIN, bin.join("cargo")).unwrap();
+        switchboard_sys::fs::symlink(BIN, bin.join("cargo")).unwrap();
         let cargo = real.join("cargo");
         std::fs::write(&cargo, REAL_CARGO).unwrap();
-        std::fs::set_permissions(&cargo, std::os::unix::fs::PermissionsExt::from_mode(0o755))
-            .unwrap();
+        std::fs::set_permissions(
+            &cargo,
+            switchboard_sys::fs::PermissionsExt::from_mode(0o755),
+        )
+        .unwrap();
         common::write_settings(home, settings);
         Home { dir }
     }

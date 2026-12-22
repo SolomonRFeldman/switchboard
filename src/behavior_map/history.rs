@@ -20,9 +20,8 @@
 use std::collections::HashSet;
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
-use std::os::fd::AsRawFd;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use switchboard_sys::NoLinks as _;
 
 use serde::{Deserialize, Serialize};
 
@@ -364,11 +363,7 @@ fn text_of(file: &Path) -> String {
     if no_links(file).is_err() {
         return String::new();
     }
-    let Ok(f) = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(file)
-    else {
+    let Ok(f) = OpenOptions::new().read(true).no_links().open(file) else {
         return String::new();
     };
     if !f.metadata().is_ok_and(|m| m.is_file()) {
@@ -421,7 +416,7 @@ pub fn append(file: &Path, event: Event, at: i64) -> Result<Recorded, String> {
             if let Ok(mut made) = OpenOptions::new()
                 .write(true)
                 .create_new(true)
-                .custom_flags(libc::O_NOFOLLOW)
+                .no_links()
                 .open(&ignore)
                 && made.write_all(b"*\n").is_err()
             {
@@ -433,7 +428,7 @@ pub fn append(file: &Path, event: Event, at: i64) -> Result<Recorded, String> {
         .read(true)
         .append(true)
         .create(true)
-        .custom_flags(libc::O_NOFOLLOW)
+        .no_links()
         .open(file)
         .map_err(|e| format!("{}: {e}", file.display()))?;
     match f.metadata() {
@@ -442,13 +437,7 @@ pub fn append(file: &Path, event: Event, at: i64) -> Result<Recorded, String> {
         Err(e) => return Err(format!("{}: {e}", file.display())),
     }
     // Held until `f` closes.
-    if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) } != 0 {
-        return Err(format!(
-            "{}: {}",
-            file.display(),
-            std::io::Error::last_os_error()
-        ));
-    }
+    f.lock().map_err(|e| format!("{}: {e}", file.display()))?;
     let full = || {
         format!(
             "{} is full, at {} MiB: move it aside to start another",
@@ -697,7 +686,7 @@ pub(crate) mod tests {
         )
         .unwrap();
         assert_eq!(read(&real).len(), 1);
-        std::os::unix::fs::symlink(&real, dir.join(HISTORY)).unwrap();
+        switchboard_sys::fs::symlink(&real, dir.join(HISTORY)).unwrap();
         assert!(read(&dir.join(HISTORY)).is_empty());
     }
 
@@ -708,13 +697,13 @@ pub(crate) mod tests {
         fs::write(&outside, "mine\n").unwrap();
         let task = dir.join("task");
         fs::create_dir_all(task.join(ROOT)).unwrap();
-        std::os::unix::fs::symlink(&outside, task.join(ROOT).join(HISTORY)).unwrap();
+        switchboard_sys::fs::symlink(&outside, task.join(ROOT).join(HISTORY)).unwrap();
         let event = || parse(&event("added", &[("B1", "untested")], None)).unwrap();
         assert!(append(&write_folder(&task, None).join(HISTORY), event(), 1).is_err());
         fs::create_dir_all(dir.join("elsewhere")).unwrap();
         let linked = dir.join("linked");
         fs::create_dir_all(&linked).unwrap();
-        std::os::unix::fs::symlink(dir.join("elsewhere"), linked.join(ROOT)).unwrap();
+        switchboard_sys::fs::symlink(dir.join("elsewhere"), linked.join(ROOT)).unwrap();
         let said = append(&write_folder(&linked, Some(3)).join(HISTORY), event(), 1).unwrap_err();
         assert!(said.contains("is a link"), "{said}");
         assert_eq!(fs::read_to_string(&outside).unwrap(), "mine\n");

@@ -74,7 +74,6 @@
 //! A binary without a main clone (built from a source archive) builds the
 //! checkout it was built in, as it is.
 
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Mutex, OnceLock};
@@ -85,8 +84,7 @@ use crate::paths;
 /// Which file a path names, and as it was then.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Stamp {
-    dev: u64,
-    ino: u64,
+    file: (u64, u64),
     len: u64,
     modified: Option<SystemTime>,
 }
@@ -95,8 +93,7 @@ impl Stamp {
     pub fn of(path: &Path) -> Option<Stamp> {
         let meta = std::fs::metadata(path).ok()?;
         Some(Stamp {
-            dev: meta.dev(),
-            ino: meta.ino(),
+            file: switchboard_sys::file_id(path).ok()?,
             len: meta.len(),
             modified: meta.modified().ok(),
         })
@@ -323,6 +320,54 @@ fn log(line: &str) {
     );
 }
 
+/// The running binary moved aside while cargo builds, when it is one of
+/// cargo's own: Windows lets no running program be written over, but lets it
+/// be renamed. Both names cargo gives it are, the one in `deps` too, and put
+/// back where cargo made no other. The ones aside from before that nothing
+/// runs any more are deleted.
+#[cfg(windows)]
+struct Aside(Vec<(PathBuf, PathBuf)>);
+
+#[cfg(windows)]
+impl Aside {
+    fn of_the_running() -> Aside {
+        let running = crate::util::exe().ok().filter(|exe| in_target_dir(exe));
+        Aside::of(running.as_deref())
+    }
+
+    fn of(binary: Option<&Path>) -> Aside {
+        let mut moved = Vec::new();
+        let Some((folder, name)) = binary.and_then(|b| Some((b.parent()?, b.file_name()?))) else {
+            return Aside(moved);
+        };
+        for file in [folder.join(name), folder.join("deps").join(name)] {
+            let old = |n: u32| file.with_extension(format!("exe.old-{n}"));
+            // The first name free: one still running can't be deleted.
+            let free = (0..100).map(old).find(|to| {
+                let _ = std::fs::remove_file(to);
+                !to.exists()
+            });
+            if let Some(to) = free
+                && std::fs::rename(&file, &to).is_ok()
+            {
+                moved.push((file, to));
+            }
+        }
+        Aside(moved)
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Aside {
+    fn drop(&mut self) {
+        for (file, to) in &self.0 {
+            if !file.exists() {
+                let _ = std::fs::rename(to, file);
+            }
+        }
+    }
+}
+
 /// Builds `checkout` as the module's comment says and gives the binary it
 /// made, or why it couldn't, in words. Cargo's messages are read as they
 /// come, each crate it has built (fresh ones too) told to `report` at most
@@ -360,6 +405,8 @@ pub fn build(
     if let Some(target) = target {
         cmd.env("CARGO_TARGET_DIR", target);
     }
+    #[cfg(windows)]
+    let aside = Aside::of_the_running();
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("cargo couldn't be run ({e})"))?;
@@ -384,6 +431,8 @@ pub fn build(
         .wait()
         .map_err(|e| format!("cargo couldn't be run ({e})"))?;
     let stderr = stderr.and_then(|t| t.join().ok()).unwrap_or_default();
+    #[cfg(windows)]
+    drop(aside);
     if !status.success() {
         report(Report::Failed(error_lines(&stderr)));
         return Err(failure(&stderr));
@@ -525,8 +574,8 @@ const ERROR_LINES: usize = 8;
 /// Puts `built` in place of the server's `binary` when the server doesn't
 /// run the build's own file (or a link to it) and the two differ.
 pub fn install(built: &Path, binary: &Path) -> Result<(), String> {
-    let target = std::fs::canonicalize(binary).unwrap_or_else(|_| binary.to_path_buf());
-    let built = std::fs::canonicalize(built).unwrap_or_else(|_| built.to_path_buf());
+    let target = switchboard_sys::canonicalize(binary).unwrap_or_else(|_| binary.to_path_buf());
+    let built = switchboard_sys::canonicalize(built).unwrap_or_else(|_| built.to_path_buf());
     if target == built {
         return Ok(());
     }
@@ -544,14 +593,14 @@ pub fn install(built: &Path, binary: &Path) -> Result<(), String> {
 /// ancestor holding cargo's `CACHEDIR.TAG` (as build.rs finds one), or lies
 /// under the target directory this build was made in.
 pub fn in_target_dir(binary: &Path) -> bool {
-    let real = std::fs::canonicalize(binary).unwrap_or_else(|_| binary.to_path_buf());
+    let real = switchboard_sys::canonicalize(binary).unwrap_or_else(|_| binary.to_path_buf());
     let tagged = |dir: &Path| {
         std::fs::read_to_string(dir.join("CACHEDIR.TAG")).is_ok_and(|tag| tag.contains("cargo"))
     };
     let built_in = nonempty(env!("SWITCHBOARD_TARGET_DIR"));
     real.ancestors().skip(1).any(tagged)
         || built_in.is_some_and(|target| {
-            let target = std::fs::canonicalize(&target).unwrap_or(target);
+            let target = switchboard_sys::canonicalize(&target).unwrap_or(target);
             real.starts_with(target)
         })
 }
@@ -559,8 +608,15 @@ pub fn in_target_dir(binary: &Path) -> bool {
 /// install.sh's place for the installed build, and where `switchboard
 /// try` links its home's to the worktree's build.
 fn installed_path(home: &Path) -> PathBuf {
-    home.join(".local/bin/switchboard")
+    home.join(".local/bin").join(FILE)
 }
+
+/// The binary's file, wherever it is put.
+const FILE: &str = if cfg!(windows) {
+    "switchboard.exe"
+} else {
+    "switchboard"
+};
 
 /// The installed build, when there is one to restart on as it is: not a
 /// link into a cargo target directory (as a try's is).
@@ -588,7 +644,24 @@ pub fn restart_on(home: &Path, binary: &Path) -> PathBuf {
 /// The copy of the server's own in the cache, for a restart off a target
 /// directory with no installed build.
 fn cache_copy(home: &Path) -> PathBuf {
-    home.join(".cache/switchboard/build/switchboard")
+    home.join(".cache/switchboard/build").join(FILE)
+}
+
+/// The console host Windows' panes run in (src/mux/pty_windows.rs), put
+/// beside a build that has none there from beside the one running. A build
+/// without it runs all the same, so nothing here fails one.
+#[cfg(windows)]
+fn put_console_host(folder: &Path) {
+    let running = crate::util::exe().ok();
+    let Some(from) = running.as_deref().and_then(Path::parent) else {
+        return;
+    };
+    for file in ["conpty.dll", "OpenConsole.exe"] {
+        let to = folder.join(file);
+        if !to.exists() {
+            let _ = std::fs::copy(from.join(file), to);
+        }
+    }
 }
 
 /// Puts `built` at `on`, the restart's path off a target directory. A link
@@ -607,6 +680,10 @@ fn put(home: &Path, built: &Path, on: &Path) -> Result<(), String> {
         std::fs::create_dir_all(folder)
             .map_err(|e| format!("{} couldn't be made ({e})", paths::tilde(folder)))?;
     }
+    #[cfg(windows)]
+    if let Some(folder) = to.parent() {
+        put_console_host(folder);
+    }
     install(built, &to)?;
     if !relink {
         return Ok(());
@@ -614,7 +691,7 @@ fn put(home: &Path, built: &Path, on: &Path) -> Result<(), String> {
     let folder = on.parent().unwrap_or(Path::new("."));
     let new = folder.join(format!(".switchboard.link-{}", std::process::id()));
     let _ = std::fs::remove_file(&new);
-    std::os::unix::fs::symlink(&to, &new)
+    switchboard_sys::fs::symlink(&to, &new)
         .and_then(|()| std::fs::rename(&new, on))
         .map_err(|e| {
             let _ = std::fs::remove_file(&new);
@@ -1035,6 +1112,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_restart_from_a_target_directory_lands_on_the_installed_build_else_a_copy() {
         let dir = fresh("restart-on");
@@ -1052,7 +1130,7 @@ mod tests {
         // through.
         let link = home.join(".local/bin/switchboard");
         std::fs::create_dir_all(home.join(".local/bin")).unwrap();
-        std::os::unix::fs::symlink(&binary, &link).unwrap();
+        switchboard_sys::fs::symlink(&binary, &link).unwrap();
         assert_eq!(restart_on(&home, &binary), link);
         let built = dir.join("built");
         let new = "#!/bin/sh\necho 'switchboard 0.0.1 (x)'\n";
@@ -1071,6 +1149,24 @@ mod tests {
         let elsewhere = dir.join("switchboard");
         std::fs::write(&elsewhere, "").unwrap();
         assert_eq!(restart_on(&home, &elsewhere), elsewhere);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_running_binary_is_out_of_cargo_s_way_and_back_when_nothing_was_built() {
+        let dir = fresh("aside");
+        std::fs::create_dir_all(dir.join("deps")).unwrap();
+        let (binary, dep) = (dir.join(FILE), dir.join("deps").join(FILE));
+        std::fs::write(&binary, "running").unwrap();
+        std::fs::write(&dep, "running").unwrap();
+        let aside = Aside::of(Some(&binary));
+        assert!(!binary.exists() && !dep.exists());
+        std::fs::write(&binary, "built").unwrap();
+        drop(aside);
+        assert_eq!(std::fs::read_to_string(&binary).unwrap(), "built");
+        assert_eq!(std::fs::read_to_string(&dep).unwrap(), "running");
+        assert!(Aside::of(None).0.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1212,6 +1308,7 @@ mod tests {
         assert_eq!(commit_in("0.2.0"), None);
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_build_is_from_head_when_its_commit_has_heads_history() {
         let dir = fresh("built-from");
@@ -1229,7 +1326,7 @@ mod tests {
             let path = dir.join(name);
             std::fs::write(&path, format!("#!/bin/sh\necho '{line}'\n")).unwrap();
             let mut mode = std::fs::metadata(&path).unwrap().permissions();
-            std::os::unix::fs::PermissionsExt::set_mode(&mut mode, 0o755);
+            switchboard_sys::fs::PermissionsExt::set_mode(&mut mode, 0o755);
             std::fs::set_permissions(&path, mode).unwrap();
             path
         };
@@ -1255,7 +1352,7 @@ mod tests {
         let built = dir.join("built");
         let link = dir.join("link");
         std::fs::write(&built, "#!/bin/sh\necho 'switchboard 0.0.1 (x)'\n").unwrap();
-        std::os::unix::fs::symlink(&built, &link).unwrap();
+        switchboard_sys::fs::symlink(&built, &link).unwrap();
         let before = Stamp::of(&built);
         // The server runs the build's own file, through a link: nothing to do.
         install(&built, &link).unwrap();

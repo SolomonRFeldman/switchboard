@@ -31,6 +31,7 @@
 
 use std::path::Path;
 use std::process::{Command, ExitCode, Stdio};
+use switchboard_sys::RealPath as _;
 
 use crate::mux::socket;
 use crate::{repos, worktree};
@@ -375,11 +376,11 @@ fn without_closing(body: &str, issue: Option<u64>) -> String {
 /// Whether `file`, its links followed, is inside one of `dirs` (theirs
 /// followed too).
 fn in_one_of(file: &Path, dirs: &[std::path::PathBuf]) -> bool {
-    let Ok(file) = file.canonicalize() else {
+    let Ok(file) = file.real_path() else {
         return false;
     };
     dirs.iter()
-        .filter_map(|d| d.canonicalize().ok())
+        .filter_map(|d| d.real_path().ok())
         .any(|d| file.starts_with(d))
 }
 
@@ -468,7 +469,7 @@ mod tests {
         assert!(in_one_of(&tmp.join("in/body.md"), &dirs));
         assert!(!in_one_of(&tmp.join("other.md"), &dirs));
         assert!(!in_one_of(&tmp.join("in/../other.md"), &dirs));
-        std::os::unix::fs::symlink(tmp.join("other.md"), tmp.join("in/link.md")).unwrap();
+        switchboard_sys::fs::symlink(tmp.join("other.md"), tmp.join("in/link.md")).unwrap();
         assert!(!in_one_of(&tmp.join("in/link.md"), &dirs), "a link out");
         assert!(!in_one_of(&tmp.join("in/missing.md"), &dirs));
         let _ = std::fs::remove_dir_all(&tmp);

@@ -215,9 +215,18 @@ pub fn interactive(entrypoint: Option<&str>) -> bool {
 /// The line that puts the queue's stand-ins first on the PATH of
 /// Claude's commands.
 pub fn stand_ins_line(bin: &Path) -> String {
+    let bin = bin.to_string_lossy();
+    // Claude's shell on Windows is git's bash, whose PATH is parted by `:`,
+    // so a drive there is a folder (`/c/...`).
+    let bin = match bin.split_once(':') {
+        Some((drive, rest)) if cfg!(windows) => {
+            format!("/{}{}", drive.to_lowercase(), util::slashed(rest))
+        }
+        _ => bin.into_owned(),
+    };
     format!(
         "export PATH={}:\"$PATH\"\n",
-        crate::worktree::shell_quote(&bin.to_string_lossy())
+        crate::worktree::shell_quote(&bin)
     )
 }
 

@@ -491,7 +491,10 @@ impl Extras {
         // as the M-arrows ask it.
         slot.pane.foreground_args().is_some_and(|args| {
             let ours = args.first().is_some_and(|program| {
-                let name = program.rsplit('/').next().unwrap_or(program);
+                let name = program
+                    .rsplit(std::path::is_separator)
+                    .next()
+                    .unwrap_or(program);
                 name.starts_with("switchboard")
                     || crate::util::exe().is_ok_and(|exe| exe.as_os_str() == program.as_str())
             });
@@ -500,7 +503,7 @@ impl Extras {
             let app = args.get(1).map(String::as_str);
             let notes_link = args
                 .first()
-                .is_some_and(|p| p.rsplit('/').next() == Some("notes"));
+                .is_some_and(|p| p.rsplit(std::path::is_separator).next() == Some("notes"));
             let notes = (ours && app == Some("notes")) || notes_link;
             (ours && app == Some("diff")) || notes
         })

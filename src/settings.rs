@@ -1048,8 +1048,12 @@ pub fn migrate_synced(clone: &std::path::Path) -> Result<()> {
     // A link never leads a read or a write out of what the sync commits:
     // where the file really is must be inside the clone and inside the
     // folder of it the sync takes your files from.
-    let folder = synced.parent().map(fs::canonicalize);
-    let inside = match (fs::canonicalize(&synced), fs::canonicalize(clone), folder) {
+    let folder = synced.parent().map(switchboard_sys::canonicalize);
+    let inside = match (
+        switchboard_sys::canonicalize(&synced),
+        switchboard_sys::canonicalize(clone),
+        folder,
+    ) {
         (Ok(real), Ok(top), Some(Ok(folder))) => {
             real.starts_with(&top) && real.starts_with(&folder)
         }
@@ -1066,7 +1070,7 @@ pub fn migrate_synced(clone: &std::path::Path) -> Result<()> {
 fn migrate_file(file: &std::path::Path) -> Result<()> {
     // A file kept elsewhere through a link (your dotfiles) is rewritten
     // there, the link left as it is.
-    let file = &fs::canonicalize(file).unwrap_or_else(|_| file.to_path_buf());
+    let file = &switchboard_sys::canonicalize(file).unwrap_or_else(|_| file.to_path_buf());
     // A link to a backup is left alone: the backup would be written over
     // the file it keeps, and the sync never commits a `.bak` or `.tmp`.
     // The backup's folder resolved, never its own name, which the write
@@ -1080,7 +1084,7 @@ fn migrate_file(file: &std::path::Path) -> Result<()> {
         return Ok(());
     }
     let mode = {
-        use std::os::unix::fs::PermissionsExt;
+        use switchboard_sys::fs::PermissionsExt;
         fs::metadata(file).map_or(0o600, |m| m.permissions().mode() & 0o7777)
     };
     let Some(Value::Object(mine)) = fs::read_to_string(file)

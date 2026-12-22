@@ -268,8 +268,7 @@ fn file_stamp(path: &Path) -> Option<FileStamp> {
 }
 
 fn file_key(path: &Path) -> Option<(u64, u64)> {
-    use std::os::unix::fs::MetadataExt;
-    std::fs::metadata(path).ok().map(|m| (m.dev(), m.ino()))
+    switchboard_sys::file_id(path).ok()
 }
 
 /// What comes of a box when it closes.
@@ -2762,10 +2761,7 @@ impl App {
             Then::SquashRunning => {
                 // Esc or the ×: the merge stopped, the notes as they were.
                 if let Some(pid) = self.squash_pid.take() {
-                    // SAFETY: a signal to the merge this app started.
-                    unsafe {
-                        libc::kill(pid as libc::pid_t, libc::SIGTERM);
-                    }
+                    switchboard_sys::process::terminate(pid.into());
                 }
                 self.squash_cancelled = true;
                 self.squash_paths.clear();
@@ -5287,10 +5283,6 @@ impl Drop for Term {
 /// Set by SIGHUP or SIGTERM: the app saves and ends at the next turn.
 static ENDED: AtomicBool = AtomicBool::new(false);
 
-extern "C" fn on_signal(_: libc::c_int) {
-    ENDED.store(true, Ordering::Relaxed);
-}
-
 /// How often UX 2.0's background look asks the server for its tabs.
 const TABS_EVERY: Duration = Duration::from_secs(3);
 
@@ -5466,12 +5458,7 @@ pub fn run(program: &str, store: Store) -> ExitCode {
     let opts = Options::read();
     let mut store = store;
     store.server = opts.server;
-    for signal in [libc::SIGHUP, libc::SIGTERM] {
-        // SAFETY: a handler that only stores to an atomic.
-        unsafe {
-            libc::signal(signal, on_signal as *const () as libc::sighandler_t);
-        }
-    }
+    switchboard_sys::process::on_end(false, |_| ENDED.store(true, Ordering::Relaxed));
     let term = match Term::enter() {
         Ok(t) => t,
         Err(e) => {

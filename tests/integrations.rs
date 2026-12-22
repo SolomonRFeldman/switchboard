@@ -8,6 +8,9 @@
 //! run, and the file is a binary of its own, apart from tests/it, whose other
 //! tests' threads a change to the environment would race.
 
+// Its stand-ins and panes are Unix's programs; tests/windows.rs tests a
+// server of its own on Windows.
+#![cfg(unix)]
 #![cfg(feature = "net")]
 
 mod common;
@@ -129,7 +132,7 @@ impl Env {
         std::fs::create_dir_all(home.join("bin")).unwrap();
         static GIT: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
         if let Some(git) = GIT.get_or_init(|| util::which("git")) {
-            std::os::unix::fs::symlink(git, home.join("bin/git")).unwrap();
+            switchboard_sys::fs::symlink(git, home.join("bin/git")).unwrap();
         }
         stand_in::Gh::new().install(&home.join("bin"));
         set("HOME", &home);

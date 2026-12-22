@@ -1104,8 +1104,7 @@ impl Server {
             [] if all => None,
             [dir] if !all => {
                 let dir = cwd.join(dir);
-                let dir = dir
-                    .canonicalize()
+                let dir = switchboard_sys::canonicalize(&dir)
                     .map_err(|e| format!("{}: {e}", dir.display()))?;
                 Some(crate::tabs::git::main_clone(&dir))
             }
@@ -1602,7 +1601,7 @@ impl Server {
 /// A directory given to a command, relative to where it ran.
 pub(crate) fn resolve(cwd: &Path, dir: &str) -> PathBuf {
     let expanded = match dir.strip_prefix("~") {
-        Some(rest) if rest.is_empty() || rest.starts_with('/') => {
+        Some(rest) if rest.is_empty() || rest.starts_with(std::path::is_separator) => {
             crate::paths::home().join(rest.trim_start_matches('/'))
         }
         _ => PathBuf::from(dir),

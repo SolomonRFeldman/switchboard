@@ -4766,10 +4766,6 @@ impl Drop for Term {
 /// Set by SIGHUP or SIGTERM: the program ends at the next turn of its loop.
 static ENDED: AtomicBool = AtomicBool::new(false);
 
-extern "C" fn on_signal(_: libc::c_int) {
-    ENDED.store(true, Ordering::Relaxed);
-}
-
 /// Runs the diff on this terminal until it is closed: the change in `dir`
 /// against `base` (worked out as M-d does when `None`), or with `working`
 /// the working tree's changes.
@@ -4801,12 +4797,7 @@ pub fn run(
     }
     // The pane closed under it (M-w), or the server ending: the loop ends
     // as it does on q, so the ask under way and its partial file go too.
-    for signal in [libc::SIGHUP, libc::SIGTERM] {
-        // SAFETY: a handler that only stores to an atomic.
-        unsafe {
-            libc::signal(signal, on_signal as *const () as libc::sighandler_t);
-        }
-    }
+    switchboard_sys::process::on_end(false, |_| ENDED.store(true, Ordering::Relaxed));
     // Every movement with the hover on: the menu (m, a right click) lights
     // its option under the mouse, whatever else is on, and the pointer's
     // shape follows what is under it.

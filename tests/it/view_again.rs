@@ -8,10 +8,10 @@
 use crate::common::{self, TestServer};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixListener;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use switchboard::demo::services::{Fake, Reply, Service};
+use switchboard_sys::net::UnixListener;
 
 fn start() -> TestServer {
     TestServer::start_with_settings(&json!({"notifications": false, "tips": false}).to_string())

@@ -156,7 +156,7 @@ fn sources() -> Vec<(String, String)> {
     files
         .iter()
         .map(|f| {
-            let name = f.strip_prefix(root).unwrap().to_string_lossy().into_owned();
+            let name = switchboard::util::slashed(f.strip_prefix(root).unwrap());
             (name, fs::read_to_string(f).unwrap())
         })
         .collect()

@@ -60,6 +60,7 @@ use std::collections::BTreeSet;
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use switchboard_sys::RealPath as _;
 
 use crate::cmd::worktree_from_ticket::{Numbered, PRS, pick_numbered};
 use crate::integrations::github::{self, Repo};
@@ -221,7 +222,7 @@ fn find_clone(repo: &str) -> Option<PathBuf> {
     // A worktree under .claude/worktrees is its main clone's; others are asked.
     let mut seen = BTreeSet::new();
     for dir in dirs {
-        let text = dir.to_string_lossy().into_owned();
+        let text = crate::util::slashed(&dir);
         let dir = match text.find("/.claude/worktrees/") {
             Some(at) => PathBuf::from(&text[..at]),
             None => dir,
@@ -804,7 +805,7 @@ fn git_with(dir: &Path, before: &[String], args: &[&str]) -> Result<String, Stri
 /// The repository's own git directory, the same for every worktree of it.
 fn common_dir(dir: &Path) -> Option<PathBuf> {
     let common = worktree::git(dir, &["rev-parse", "--git-common-dir"]).ok()?;
-    dir.join(common).canonicalize().ok()
+    dir.join(common).real_path().ok()
 }
 
 /// The review worktree of a PR whose code isn't trusted: made, or moved to

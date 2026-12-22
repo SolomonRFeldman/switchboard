@@ -23,14 +23,12 @@
 
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
-use std::os::fd::AsRawFd;
-use std::os::unix::fs::{DirBuilderExt, FileTypeExt, OpenOptionsExt, PermissionsExt};
-use std::os::unix::net::UnixStream;
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ExitCode, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
+use switchboard_sys::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use switchboard_sys::net::UnixStream;
 
 use anyhow::{Context, Result, anyhow, bail};
 
@@ -88,7 +86,7 @@ pub fn connect_or_start() -> Result<UnixStream> {
 /// It must be called on a tokio runtime, since the listener is registered
 /// with the runtime's reactor; called anywhere else it gives an error. The
 /// lock it takes is held until the process ends.
-pub fn bind() -> Result<tokio::net::UnixListener> {
+pub fn bind() -> Result<switchboard_sys::aio::UnixListener> {
     let (listener, lock) = bind_at(&paths::state_dir(), &socket_path())?;
     LOCKS.lock().unwrap_or_else(|e| e.into_inner()).push(lock);
     Ok(listener)
@@ -118,7 +116,7 @@ pub fn run_command(args: Vec<String>) -> ExitCode {
     let takes_input = args
         .first()
         .is_some_and(|a| super::commands::TAKES_STDIN.contains(&a.as_str()));
-    let stdin = if takes_input && is_data(libc::STDIN_FILENO) {
+    let stdin = if takes_input && stdin_is_data() {
         let mut input = Vec::new();
         io::stdin()
             .lock()
@@ -258,7 +256,7 @@ pub fn tab_option(option: &str) -> Option<String> {
 /// Whether stdin holds data to read: a pipe, a socket or a file, as a
 /// hook's JSON is given (Claude Code hands it a socket), not a terminal.
 pub fn stdin_is_data() -> bool {
-    is_data(libc::STDIN_FILENO)
+    switchboard_sys::stdin_is_data()
 }
 
 /// `run_command` on the socket at `path`, writing to `out` and `err`: all
@@ -318,20 +316,6 @@ fn exchange(stream: &mut UnixStream, msg: &ClientMsg) -> Result<(i32, Vec<u8>, V
     }
 }
 
-/// Whether a file descriptor holds data to pass on: a pipe, a socket (as
-/// Claude Code hands a hook its JSON) or a regular file, not a terminal or
-/// a device.
-fn is_data(fd: libc::c_int) -> bool {
-    // SAFETY: fstat only fills the struct it is given; a closed descriptor
-    // is an error, not undefined.
-    let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    if unsafe { libc::fstat(fd, &mut st) } != 0 {
-        return false;
-    }
-    let kind = st.st_mode & libc::S_IFMT;
-    kind == libc::S_IFIFO || kind == libc::S_IFREG || kind == libc::S_IFSOCK
-}
-
 /// Makes a directory (and those above it) readable by its owner alone. One
 /// that is already there is left as it is: the state directory holds more
 /// than the socket, and someone may have reasons for its mode.
@@ -359,17 +343,7 @@ fn start_server(log: &Path) -> io::Result<Child> {
         .stdin(Stdio::null())
         .stdout(out)
         .stderr(err);
-    // SAFETY: setsid is async-signal-safe, so it may run between fork and
-    // exec; it fails only for a process group leader, which a child just
-    // forked is not.
-    unsafe {
-        command.pre_exec(|| {
-            if libc::setsid() == -1 {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
+    switchboard_sys::process::detach(&mut command);
     command.spawn()
 }
 
@@ -426,7 +400,7 @@ fn connect_or_start_at(
 
 /// Takes the server lock in `dir`, then the socket at `path`, as `bind`
 /// says. The lock is given back for the caller to keep.
-fn bind_at(dir: &Path, path: &Path) -> Result<(tokio::net::UnixListener, File)> {
+fn bind_at(dir: &Path, path: &Path) -> Result<(switchboard_sys::aio::UnixListener, File)> {
     // Checked first, since tokio's listener would panic outside a runtime
     // rather than say so.
     if tokio::runtime::Handle::try_current().is_err() {
@@ -439,7 +413,7 @@ fn bind_at(dir: &Path, path: &Path) -> Result<(tokio::net::UnixListener, File)> 
             if UnixStream::connect(path).is_ok() {
                 bail!(ALREADY_RUNNING);
             }
-            if !meta.file_type().is_socket() {
+            if !switchboard_sys::is_socket(&meta) {
                 bail!(
                     "{} is in the way of the server's socket",
                     paths::tilde(path)
@@ -461,7 +435,7 @@ fn bind_at(dir: &Path, path: &Path) -> Result<(tokio::net::UnixListener, File)> 
             return Err(e).with_context(|| format!("couldn't look at {}", paths::tilde(path)));
         }
     }
-    let listener = tokio::net::UnixListener::bind(path)
+    let listener = switchboard_sys::aio::UnixListener::bind(path)
         .with_context(|| format!("couldn't listen on {}", paths::tilde(path)))?;
     // The directory is the owner's alone already when Switchboard made it;
     // this covers a socket placed elsewhere with `SWITCHBOARD`.
@@ -482,15 +456,13 @@ fn take_lock(path: &Path) -> Result<File> {
         .mode(0o600)
         .open(path)
         .with_context(|| format!("couldn't open {}", paths::tilde(path)))?;
-    // SAFETY: flock on a descriptor this function owns.
-    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-        let e = io::Error::last_os_error();
-        if e.raw_os_error() == Some(libc::EWOULDBLOCK) {
-            bail!(ALREADY_RUNNING);
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(fs::TryLockError::WouldBlock) => bail!(ALREADY_RUNNING),
+        Err(fs::TryLockError::Error(e)) => {
+            Err(e).with_context(|| format!("couldn't lock {}", paths::tilde(path)))
         }
-        return Err(e).with_context(|| format!("couldn't lock {}", paths::tilde(path)));
     }
-    Ok(file)
 }
 
 /// Whether a server holds the lock in the state directory `dir`: one that
@@ -499,21 +471,19 @@ pub fn locked(dir: &Path) -> bool {
     let Ok(file) = File::open(dir.join("server.lock")) else {
         return false;
     };
-    // SAFETY: flock on a descriptor this function owns; closing it as it
-    // returns lets the shared lock go.
-    unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) != 0 }
+    // Closing it as this returns lets the shared lock go.
+    file.try_lock_shared().is_err()
 }
 
 /// The descriptor of the lock this process holds, for handing it to the
 /// build the server replaces itself with (src/mux/upgrade.rs): the lock
 /// belongs to the open file, so the new build holds it from the start and
 /// no other server can take it in between.
-pub fn lock_fd() -> Option<std::os::fd::RawFd> {
-    LOCKS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .first()
-        .map(AsRawFd::as_raw_fd)
+/// Windows' belongs to the process, so there is none to hand over there.
+pub fn lock_fd() -> Option<i32> {
+    use switchboard_sys::handles::Numbered;
+    let locks = LOCKS.lock().unwrap_or_else(|e| e.into_inner());
+    locks.first().map(Numbered::number).filter(|_| cfg!(unix))
 }
 
 /// The listening socket and the lock a server handed over, by descriptor,
@@ -521,31 +491,55 @@ pub fn lock_fd() -> Option<std::os::fd::RawFd> {
 /// kept for the process's life, the socket listening on as it was, so no
 /// connection made meanwhile was refused. Like `bind`, it must be called on
 /// a tokio runtime.
-pub fn adopt(
-    listener: std::os::fd::RawFd,
-    lock: Option<std::os::fd::RawFd>,
-) -> Result<tokio::net::UnixListener> {
-    use std::os::fd::FromRawFd;
+pub fn adopt(listener: i32, lock: Option<i32>) -> Result<switchboard_sys::aio::UnixListener> {
     if tokio::runtime::Handle::try_current().is_err() {
         bail!("the server's socket can only be taken up on a tokio runtime");
     }
-    if let Some(lock) = lock.filter(|fd| super::pty::is_open(*fd)) {
-        let _ = super::pty::set_cloexec(lock, true);
-        // SAFETY: the descriptor was handed over open, and nothing else here
-        // owns it.
-        let file = unsafe { File::from_raw_fd(lock) };
-        LOCKS.lock().unwrap_or_else(|e| e.into_inner()).push(file);
+    if let Some(lock) = take_up_lock(lock)? {
+        LOCKS.lock().unwrap_or_else(|e| e.into_inner()).push(lock);
     }
     if !super::pty::is_open(listener) {
         bail!("the listening socket handed over (descriptor {listener}) isn't open");
     }
     super::pty::set_cloexec(listener, true).context("taking up the listening socket")?;
-    // SAFETY: as above.
-    let std = unsafe { std::os::unix::net::UnixListener::from_raw_fd(listener) };
+    // SAFETY: the descriptor was handed over open, and nothing else here
+    // owns it.
+    let std = unsafe { switchboard_sys::handles::listener(listener) }
+        .context("taking up the listening socket")?;
     std.set_nonblocking(true)
         .context("taking up the listening socket")?;
-    tokio::net::UnixListener::from_std(std).context("taking up the listening socket")
+    switchboard_sys::aio::UnixListener::from_std(std).context("taking up the listening socket")
 }
+
+#[cfg(unix)]
+fn take_up_lock(lock: Option<i32>) -> Result<Option<File>> {
+    use std::os::fd::FromRawFd;
+    Ok(lock.filter(|fd| super::pty::is_open(*fd)).map(|lock| {
+        let _ = super::pty::set_cloexec(lock, true);
+        // SAFETY: the descriptor was handed over open, and nothing else here
+        // owns it.
+        unsafe { File::from_raw_fd(lock) }
+    }))
+}
+
+/// The lock of the server handing over, once it has ended, which it does as
+/// soon as the handover is read: from then on nothing else reads its panes
+/// and terminals.
+#[cfg(windows)]
+fn take_up_lock(_none: Option<i32>) -> Result<Option<File>> {
+    let path = crate::paths::state_dir().join("server.lock");
+    let deadline = Instant::now() + LOCK_WAIT;
+    loop {
+        match take_lock(&path) {
+            Ok(lock) => return Ok(Some(lock)),
+            Err(e) if Instant::now() >= deadline => return Err(e),
+            Err(_) => std::thread::sleep(Duration::from_millis(5)),
+        }
+    }
+}
+
+#[cfg(windows)]
+const LOCK_WAIT: Duration = Duration::from_secs(20);
 
 /// Serializes the tests, here and in the other parts of `mux`, that change
 /// the environment, since tests run on parallel threads and the environment
@@ -569,7 +563,7 @@ pub(crate) mod testing {
         pub(crate) fn new() -> TempDir {
             static NEXT: AtomicUsize = AtomicUsize::new(0);
             let n = NEXT.fetch_add(1, Ordering::Relaxed);
-            let dir = PathBuf::from(format!("/tmp/sb-mux-{}-{n}", std::process::id()));
+            let dir = crate::demo::root().join(format!("sb-mux-{}-{n}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).expect("a temporary directory");
             TempDir(dir)
@@ -627,8 +621,8 @@ pub(crate) mod testing {
 mod tests {
     use super::testing::{EnvVars, TempDir};
     use super::*;
-    use std::os::unix::net::UnixListener;
     use std::sync::MutexGuard;
+    use switchboard_sys::net::UnixListener;
 
     fn env_lock() -> MutexGuard<'static, ()> {
         ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner())
@@ -642,7 +636,13 @@ mod tests {
     }
 
     fn mode_of(path: &Path) -> u32 {
-        fs::metadata(path).unwrap().permissions().mode() & 0o777
+        let meta = fs::metadata(path).unwrap();
+        let always = if meta.is_dir() {
+            0
+        } else {
+            switchboard_sys::fs::ALWAYS
+        };
+        meta.permissions().mode() & 0o777 & !always
     }
 
     /// What `attempt` gives once it succeeds, tried for up to two seconds: a
@@ -914,8 +914,11 @@ mod tests {
         assert_eq!(err, b"switchboard: the server is shutting down\n");
     }
 
+    #[cfg(unix)]
     #[test]
     fn pipes_sockets_and_files_count_as_input() {
+        use std::os::fd::AsRawFd;
+        use switchboard_sys::is_data;
         let tmp = TempDir::new();
         let file = File::create(tmp.path().join("input")).unwrap();
         assert!(is_data(file.as_raw_fd()));

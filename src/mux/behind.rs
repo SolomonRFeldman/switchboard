@@ -28,10 +28,10 @@
 //! commit to count from, for the tests, whose own build's commit isn't in
 //! the repository they make.
 
-use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
+use switchboard_sys::process::CommandExt;
 
 use crate::items::Item;
 use crate::mux::part::{Ctx, Part};
@@ -111,8 +111,7 @@ pub fn fetch(clone: &Path) {
     let started = Instant::now();
     while matches!(child.try_wait(), Ok(None)) {
         if started.elapsed() >= FETCH_FOR {
-            // SAFETY: signals only the fetch's own process group.
-            unsafe { libc::killpg(child.id() as i32, libc::SIGKILL) };
+            switchboard_sys::process::kill_group(child.id().into());
             let _ = child.kill();
             let _ = child.wait();
             return;

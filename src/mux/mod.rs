@@ -10,13 +10,17 @@
 //!   encoded again for a pane in the modes its program asked for.
 //! - `extkeys`: xterm's modifyOtherKeys as a pane's program sets it.
 //! - `pane`: one pane's PTY and terminal emulator, drawn into a cell buffer.
+//! - `keeper`: on Windows, the process of its own that has a pane's
+//!   terminal, so the server can be replaced under it.
 //! - `pty`: a pane's terminal: its master, its program, and the threads
 //!   reading and writing it, which can be paused and handed on.
+//! - `program`: the command a pane's program starts as, and its name.
 //! - `procinfo`: a pane's processes: their directory and command.
 //! - `layout`: a tab's panes as a tree of splits.
 //! - `keys`: which key does what.
 //! - `compose`: drawing a client's screen, sending only what changed.
 //! - `server`: the server task, owning all of it.
+//! - `signals`: the system asking the server to end.
 //! - `commands`: what shells, hooks and skills ask of the server.
 //! - `respawn`: a pane's program ended and another started in its place.
 //! - `passthrough`: what one pane may pass to the terminal or take from it
@@ -54,6 +58,8 @@ pub mod extkeys;
 pub mod frames;
 pub mod graphics;
 pub mod header;
+#[cfg(windows)]
+pub mod keeper;
 pub mod keys;
 pub mod latest;
 pub mod layout;
@@ -66,12 +72,15 @@ pub mod part;
 pub mod passthrough;
 pub mod persist;
 pub mod procinfo;
+pub(crate) mod program;
 pub mod proto;
+#[cfg_attr(windows, path = "pty_windows.rs")]
 pub mod pty;
 pub mod replay;
 pub mod respawn;
 pub mod saver;
 pub mod server;
+mod signals;
 pub mod sixel;
 pub mod socket;
 pub mod tab_digits;

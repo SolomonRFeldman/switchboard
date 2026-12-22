@@ -596,14 +596,7 @@ impl Screen {
     /// its last rows, a dialog's question, fall off the bottom).
     fn wait_for_input(&mut self, paint: impl Fn(&mut Screen)) {
         loop {
-            let mut fd = libc::pollfd {
-                fd: 0,
-                events: libc::POLLIN,
-                revents: 0,
-            };
-            // SAFETY: poll reads one pollfd that lives through the call.
-            let ready = unsafe { libc::poll(&mut fd, 1, 300) };
-            if ready != 0 {
+            if switchboard_sys::typed_within(Duration::from_millis(300)) {
                 return;
             }
             if size() != self.size {

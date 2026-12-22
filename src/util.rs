@@ -4,19 +4,19 @@
 
 use std::fs;
 use std::io::{self, Write};
-use std::os::unix::fs::OpenOptionsExt;
-#[cfg(test)]
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::Duration;
+use switchboard_sys::fs::OpenOptionsExt;
+#[cfg(test)]
+use switchboard_sys::fs::PermissionsExt;
 
 use anyhow::{Context, Result, anyhow};
 use serde_json::Value;
 pub use switchboard_plugin_api::sdk::{
-    base64, exe, is_alive, js_string, json_compact, json_pretty, make_dirs, make_private, now_ms,
-    now_secs, output_of, read_json, read_json_object, read_text, run, run_command, try_run, which,
-    write_atomic,
+    as_file_name, base64, exe, is_alive, js_string, json_compact, json_pretty, make_dirs,
+    make_private, now_ms, now_secs, output_of, program, read_json, read_json_object, read_text,
+    run, run_command, slashed, try_run, which, write_atomic,
 };
 
 // ── Time ────────────────────────────────────────────────────────────────────
@@ -55,11 +55,18 @@ pub fn run_with_input(cmd: &mut Command, input: &[u8]) -> Result<String> {
         // A program that exits without reading all of it is not an error,
         // nor the end of this one, where SIGPIPE ends a process (the
         // viewers' and `platform`'s), so its status can still be told.
+        #[cfg(windows)]
+        let _ = stdin.write_all(input);
         // SAFETY: sets this process's SIGPIPE action and puts it back.
+        #[cfg(unix)]
         let before = unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) };
+        #[cfg(unix)]
         let _ = stdin.write_all(input);
         // SAFETY: as above.
-        unsafe { libc::signal(libc::SIGPIPE, before) };
+        #[cfg(unix)]
+        unsafe {
+            libc::signal(libc::SIGPIPE, before)
+        };
     }
     let output = child.wait_with_output()?;
     if !output.status.success() {
@@ -239,6 +246,7 @@ mod tests {
         let _ = fs::remove_dir_all(&top);
     }
 
+    #[cfg(unix)]
     #[test]
     fn make_private_makes_and_tightens_your_folders_and_passes_over_links() {
         let top = std::env::temp_dir().join(format!("sbutil-tighten-{}", std::process::id()));
@@ -248,7 +256,7 @@ mod tests {
         fs::create_dir_all(&target).unwrap();
         fs::set_permissions(&open, fs::Permissions::from_mode(0o755)).unwrap();
         fs::set_permissions(&target, fs::Permissions::from_mode(0o755)).unwrap();
-        std::os::unix::fs::symlink(&target, top.join("link")).unwrap();
+        switchboard_sys::fs::symlink(&target, top.join("link")).unwrap();
         make_private(&[open.clone(), top.join("link"), top.join("missing")]);
         assert_eq!(mode_of(&open), 0o700);
         assert_eq!(mode_of(&top.join("missing")), 0o700, "a missing one made");

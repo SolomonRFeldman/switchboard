@@ -22,9 +22,9 @@
 
 use std::fs;
 use std::io::{Read, Write};
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use switchboard_sys::fs::PermissionsExt;
 
 use anyhow::Result;
 use serde_json::{Map, Value};

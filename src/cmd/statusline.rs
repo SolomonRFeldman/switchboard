@@ -51,9 +51,9 @@
 use crate::settings::Key;
 use std::fs;
 use std::io::{Read, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use switchboard_sys::fs::{DirBuilderExt, OpenOptionsExt};
 
 use serde_json::Value;
 

@@ -109,7 +109,7 @@ impl DesignRepo {
         let tmp = TempDir::new("design-push");
         let bin = tmp.path().join("bin");
         std::fs::create_dir_all(&bin).unwrap();
-        std::os::unix::fs::symlink(common::BIN, bin.join("switchboard")).unwrap();
+        switchboard_sys::fs::symlink(common::BIN, bin.join("switchboard")).unwrap();
         let remote = tmp.path().join("origin.git");
         let work = tmp.path().join("work");
         let repo = DesignRepo { tmp, work };

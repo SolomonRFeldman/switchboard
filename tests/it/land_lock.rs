@@ -6,6 +6,7 @@
 //! recorded.
 
 use crate::common;
+use switchboard_sys::RealPath as _;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -377,7 +378,7 @@ fn landing_says_the_one_way_a_repository_lands_and_nothing_when_none_is_set_or_i
     assert_eq!(code(&broken), 1, "a repos.json that can't be read stops it");
 
     // A repository with no GitHub remote names Settings' row too.
-    let common = repo.join(".git").canonicalize().unwrap();
+    let common = repo.join(".git").real_path().unwrap();
     std::fs::write(
         own.join("repos.json"),
         json!({ common.to_str().unwrap(): { "lands": "auto-merge" } }).to_string(),
@@ -428,7 +429,7 @@ impl Landing {
         let home = server.home.clone();
         let origin = home.join("origin.git");
         git(&home, &["init", "-q", "--bare", origin.to_str().unwrap()]);
-        let repo = repo(&home).canonicalize().unwrap();
+        let repo = repo(&home).real_path().unwrap();
         let github = "https://github.com/acme/switchboard.git";
         git(&repo, &["remote", "add", "origin", github]);
         git(
@@ -451,7 +452,7 @@ impl Landing {
             &repo,
             &["worktree", "add", "-q", "-b", "one", one.to_str().unwrap()],
         );
-        let one = one.canonicalize().unwrap();
+        let one = one.real_path().unwrap();
         std::fs::write(one.join("feature.txt"), "a feature\n").unwrap();
         git(&one, &["add", "feature.txt"]);
         git(&one, &["commit", "-q", "-m", "Add the feature"]);
@@ -685,7 +686,7 @@ fn squash_folds_the_branch_into_one_commit_and_moves_the_review_only_when_safe()
         "#!/bin/sh\necho x > a && git add a && echo hook says no && exit 1\n",
     )
     .unwrap();
-    std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    std::fs::set_permissions(&hook, switchboard_sys::fs::PermissionsExt::from_mode(0o755)).unwrap();
     let out = squash(&home, &repo, &["--message-file", message, "--onto", &base]);
     assert_eq!(code(&out), 1, "{}", String::from_utf8_lossy(&out.stdout));
     assert!(
@@ -709,7 +710,7 @@ fn squash_folds_the_branch_into_one_commit_and_moves_the_review_only_when_safe()
 
     // A commit hook that changes the tree has the backup restored.
     std::fs::write(&hook, "#!/bin/sh\necho x > extra && git add extra\n").unwrap();
-    std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    std::fs::set_permissions(&hook, switchboard_sys::fs::PermissionsExt::from_mode(0o755)).unwrap();
     let out = squash(&home, &repo, &["--message-file", message, "--onto", &base]);
     assert_eq!(code(&out), 1, "{}", String::from_utf8_lossy(&out.stdout));
     assert!(
@@ -796,7 +797,7 @@ fn queue_pr_keeps_order_across_worktrees_and_refuses_a_pr_twice() {
 
 #[test]
 fn open_pr_pushes_and_opens_the_pr_only_once_its_checks_pass() {
-    use std::os::unix::fs::PermissionsExt;
+    use switchboard_sys::fs::PermissionsExt;
     let l = Landing::new();
     // A gh that writes down how `gh pr create` was called and says the PR's
     // address, as gh does.

@@ -27,9 +27,9 @@
 //! cells' switch before the next replaces the image they left.
 
 use std::io::{self, Read, Write};
-use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use switchboard_sys::net::UnixStream;
 
 use super::cdp;
 use crate::mux::graphics;
@@ -338,8 +338,8 @@ fn png_of(jpeg: &[u8]) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::net::UnixListener;
     use std::sync::Mutex;
+    use switchboard_sys::net::UnixListener;
 
     fn jpeg(w: u32, h: u32) -> Vec<u8> {
         use image::ImageEncoder;

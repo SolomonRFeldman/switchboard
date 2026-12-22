@@ -196,7 +196,8 @@ mod tests {
     fn the_folder_for_new_tabs_takes_a_folder_that_is_there() {
         let schema = settings::schema();
         let home = schema.iter().find(|o| o.key == "new_tab_home").unwrap();
-        assert_eq!(value_of(home, "/"), Some(Value::from("/")));
+        let root = if cfg!(windows) { "C:/" } else { "/" };
+        assert_eq!(value_of(home, root), Some(Value::from(root)));
         assert_eq!(value_of(home, ""), Some(Value::from("")), "home again");
         assert_eq!(value_of(home, "/no/such/folder/here"), None);
         assert_eq!(value_of(home, "code"), None, "neither ~/ nor absolute");

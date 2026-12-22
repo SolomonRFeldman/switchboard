@@ -36,6 +36,7 @@ use crate::tickets::{self, Kept, Source};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
+use switchboard_sys::RealPath as _;
 
 use regex::Regex;
 
@@ -124,7 +125,7 @@ pub fn main_clone(dir: &Path) -> Option<PathBuf> {
             continue;
         };
         if meta.is_dir() {
-            return at.canonicalize().ok();
+            return at.real_path().ok();
         }
         let text = std::fs::read_to_string(&dot_git).ok()?;
         let named = text.lines().find_map(|l| l.strip_prefix("gitdir:"))?.trim();
@@ -132,11 +133,11 @@ pub fn main_clone(dir: &Path) -> Option<PathBuf> {
         return match std::fs::read_to_string(gitdir.join("commondir")) {
             Ok(common) => gitdir
                 .join(common.trim())
-                .canonicalize()
+                .real_path()
                 .ok()?
                 .parent()
                 .map(Path::to_path_buf),
-            Err(_) => at.canonicalize().ok(),
+            Err(_) => at.real_path().ok(),
         };
     }
     None
@@ -245,7 +246,9 @@ fn offered(
             // Worktrees are left out: there are dozens, and a new tab
             // belongs in a repository, where wt or wtpr makes its worktree.
             // The one you are in stays, since that is where you asked from.
-            Wanted::Any if dir.to_string_lossy().contains("/.claude/worktrees/") && dir != here => {
+            Wanted::Any
+                if crate::util::slashed(&dir).contains("/.claude/worktrees/") && dir != here =>
+            {
                 continue;
             }
             Wanted::Any => dir,
@@ -261,8 +264,8 @@ fn offered(
 fn expand(typed: &str) -> PathBuf {
     let typed = typed.trim();
     match typed.strip_prefix('~') {
-        Some(rest) if rest.is_empty() || rest.starts_with('/') => {
-            paths::home().join(rest.trim_start_matches('/'))
+        Some(rest) if rest.is_empty() || rest.starts_with(std::path::is_separator) => {
+            paths::home().join(rest.trim_start_matches(std::path::is_separator))
         }
         _ => PathBuf::from(typed),
     }
@@ -2062,7 +2065,7 @@ mod tests {
             format!("gitdir: {}\n", main.join(".git/worktrees/w").display()),
         )
         .unwrap();
-        let main_real = main.canonicalize().unwrap();
+        let main_real = main.real_path().unwrap();
         assert_eq!(main_clone(&linked.join("src")), Some(main_real.clone()));
         assert_eq!(main_clone(&main), Some(main_real));
         assert_eq!(main_clone(&dir), None);
@@ -2090,7 +2093,7 @@ mod tests {
         assert_eq!(review_repo(&linked), None);
         std::fs::create_dir_all(main.join(".claude/skills/review-pr")).unwrap();
         std::fs::write(main.join(".claude/skills/review-pr/SKILL.md"), "x").unwrap();
-        let main_real = main.canonicalize().unwrap();
+        let main_real = main.real_path().unwrap();
         assert_eq!(review_repo(&main), Some(main_real.clone()));
         assert_eq!(review_repo(&linked), Some(main_real), "a worktree counts");
         assert_eq!(review_repo(&dir), None, "outside a repository");
@@ -2125,7 +2128,7 @@ mod tests {
             std::fs::create_dir_all(repo.join(".git")).unwrap();
         }
         std::fs::create_dir_all(ours.join("src")).unwrap();
-        let [ours, picked] = [&ours, &picked].map(|r| r.canonicalize().unwrap());
+        let [ours, picked] = [&ours, &picked].map(|r| r.real_path().unwrap());
         // The tab's Claude in a folder of its repository, a shell outside.
         let tab = [ours.join("src"), outside.clone()];
         let recent = [picked.clone()];

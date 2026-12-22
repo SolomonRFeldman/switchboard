@@ -56,6 +56,7 @@
 use crate::settings::Key;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use switchboard_sys::RealPath as _;
 
 use crate::autopilot::issues::{self, Closed};
 use crate::cmd::landing;
@@ -446,7 +447,7 @@ fn first_line(e: &anyhow::Error) -> String {
 }
 
 fn same(a: &Path, b: &Path) -> bool {
-    let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    let real = |p: &Path| p.real_path().unwrap_or_else(|_| p.to_path_buf());
     real(a) == real(b)
 }
 

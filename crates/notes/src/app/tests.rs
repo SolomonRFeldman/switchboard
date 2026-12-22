@@ -4292,7 +4292,7 @@ fn a_note_open_in_another_app_is_read_only_until_that_app_lets_it_go() {
     assert!(lock.exists(), "its lock taken as it opened");
 
     // Another app, a live process, has it: shown read-only.
-    let other = unsafe { libc::getppid() } as i64;
+    let other = i64::from(switchboard_sys::process::parent().unwrap());
     fs::write(&lock, format!("{other} %9")).unwrap();
     app.open_note(&plan, false, false);
     assert!(app.held.is_some());
@@ -4345,7 +4345,7 @@ fn an_edit_tried_on_a_held_note_opens_a_box_naming_its_tab() {
     app.start();
     let key = id::in_text(&fs::read_to_string(&plan).unwrap()).unwrap();
     let lock = app.store.root().join(store::LOCKS).join(&key);
-    let other = unsafe { libc::getppid() } as i64;
+    let other = i64::from(switchboard_sys::process::parent().unwrap());
     fs::write(&lock, format!("{other} %9")).unwrap();
     app.open_note(&plan, false, false);
     app.held.as_mut().unwrap().tab = Some(4);
@@ -4395,7 +4395,7 @@ fn a_note_given_to_another_app_is_saved_let_go_and_shown_read_only() {
     let key = id::in_text(&fs::read_to_string(&plan).unwrap()).unwrap();
     let lock = app.store.root().join(store::LOCKS).join(&key);
     keys(&mut app, "Gotwo");
-    let other = unsafe { libc::getppid() } as i64;
+    let other = i64::from(switchboard_sys::process::parent().unwrap());
 
     assert!(
         app.request(Request::Give {
@@ -4437,7 +4437,7 @@ fn notes_another_app_has_open_keep_their_own_text_and_files() {
     app.start();
     app.open_note(&a, false, false);
     app.open_note(&b, false, false);
-    let other = unsafe { libc::getppid() } as i64;
+    let other = i64::from(switchboard_sys::process::parent().unwrap());
     for path in [&a, &b] {
         let key = id::in_text(&fs::read_to_string(path).unwrap()).unwrap();
         fs::write(
@@ -4546,7 +4546,7 @@ fn a_held_note_renamed_by_the_app_that_has_it_is_followed() {
     let text = fs::read_to_string(&a).unwrap();
     let key = id::in_text(&text).unwrap();
     let lock = app.store.root().join(store::LOCKS).join(&key);
-    let other = unsafe { libc::getppid() } as i64;
+    let other = i64::from(switchboard_sys::process::parent().unwrap());
     fs::write(&lock, format!("{other} %9")).unwrap();
     app.open_note(&a, false, false);
     assert!(app.held.is_some());
@@ -4575,7 +4575,7 @@ fn a_held_note_given_another_id_waits_on_that_ids_lock() {
     let (mut app, _) = app_in(store, options());
     app.start();
     let key = id::in_text(&fs::read_to_string(&a).unwrap()).unwrap();
-    let other = unsafe { libc::getppid() } as i64;
+    let other = i64::from(switchboard_sys::process::parent().unwrap());
     let locks = app.store.root().join(store::LOCKS);
     fs::write(locks.join(&key), format!("{other} %9")).unwrap();
     app.open_note(&a, false, false);
@@ -4600,7 +4600,7 @@ fn undo_on_a_held_note_keeps_its_history_for_when_it_is_this_apps_again() {
     app.save();
     let key = id::in_text(&fs::read_to_string(&a).unwrap()).unwrap();
     let lock = app.store.root().join(store::LOCKS).join(&key);
-    let other = unsafe { libc::getppid() } as i64;
+    let other = i64::from(switchboard_sys::process::parent().unwrap());
     fs::write(&lock, format!("{other} %9")).unwrap();
     app.open_note(&a, false, false);
     assert!(app.held.is_some());
@@ -4629,7 +4629,7 @@ fn a_held_note_renamed_as_its_app_lets_it_go_is_followed() {
     let text = fs::read_to_string(&a).unwrap();
     let key = id::in_text(&text).unwrap();
     let lock = app.store.root().join(store::LOCKS).join(&key);
-    let other = unsafe { libc::getppid() } as i64;
+    let other = i64::from(switchboard_sys::process::parent().unwrap());
     fs::write(&lock, format!("{other} %9")).unwrap();
     app.open_note(&a, false, false);
     assert!(app.held.is_some());
@@ -4653,7 +4653,7 @@ fn add_an_item_is_refused_on_a_note_another_app_has_open() {
     let (mut app, _) = app_in(store, options());
     app.start();
     let key = id::in_text(&fs::read_to_string(&a).unwrap()).unwrap();
-    let other = unsafe { libc::getppid() } as i64;
+    let other = i64::from(switchboard_sys::process::parent().unwrap());
     fs::write(
         app.store.root().join(store::LOCKS).join(key),
         format!("{other} %9"),
@@ -4909,7 +4909,7 @@ fn with_no_workspace_a_held_note_says_who_has_it_and_offers_nothing_of_a_tab_s()
     // The workspace's Notes holds it, in a pane this app can't reach.
     let key = id::in_text(&fs::read_to_string(&plan).unwrap()).unwrap();
     let lock = app.store.root().join(store::LOCKS).join(&key);
-    let other = unsafe { libc::getppid() } as i64;
+    let other = i64::from(switchboard_sys::process::parent().unwrap());
     fs::write(&lock, format!("{other} %9")).unwrap();
     app.open_note(&plan, false, false);
 

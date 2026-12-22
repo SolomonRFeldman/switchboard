@@ -2,6 +2,7 @@
 //! attached to it, keys typed and the screen read back.
 
 use crate::common;
+use switchboard_sys::RealPath as _;
 
 use common::{TestServer, sent, sixel_at, stand_in};
 
@@ -1522,7 +1523,7 @@ fn wait_opened_copies(server: &TestServer, from: &[&str]) -> Vec<String> {
 
 /// A file's path with links followed, as `look` hands it on.
 fn real(file: &std::path::Path) -> String {
-    file.canonicalize()
+    file.real_path()
         .expect("the file is there")
         .to_string_lossy()
         .into_owned()
@@ -1908,7 +1909,7 @@ fn look_opens_the_desktops_viewer_where_no_picture_shows_beside_the_pane() {
     assert!(err.contains("isn't a picture, a video or a PDF"), "{err}");
     // A link named as a picture is the file it leads to.
     let link = server.dir.path().join("link.png");
-    std::os::unix::fs::symlink(&script, &link).unwrap();
+    switchboard_sys::fs::symlink(&script, &link).unwrap();
     let (code, _, err) = server.run(&["look", link.to_str().unwrap()]);
     assert_ne!(code, 0);
     assert!(err.contains("isn't a picture, a video or a PDF"), "{err}");
@@ -2095,7 +2096,7 @@ fn a_lone_panes_edge_drags_and_moves_with_the_resize_keys_for_its_tab_alone() {
 
 #[test]
 fn the_state_and_config_folders_are_the_owners_alone() {
-    use std::os::unix::fs::PermissionsExt;
+    use switchboard_sys::fs::PermissionsExt;
     let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
     // The test made the state folder open (umask's 0755) before the server
     // started, as an earlier build would have; settings.json's folder was

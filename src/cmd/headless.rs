@@ -22,10 +22,10 @@
 //! workspace you are in is refused unless `--yes` is given, since a second
 //! client there would take the size of its screen and see what you see.
 
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
+use switchboard_sys::net::UnixStream;
 
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::json;

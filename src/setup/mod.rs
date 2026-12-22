@@ -799,7 +799,7 @@ pub fn old_way_waits() -> bool {
     }
     *WAITS.get_or_init(|| {
         // No socket, or one left by a server that is gone: no server.
-        if std::os::unix::net::UnixStream::connect(crate::mux::socket::socket_path()).is_err() {
+        if switchboard_sys::net::UnixStream::connect(crate::mux::socket::socket_path()).is_err() {
             return false;
         }
         crate::mux::socket::ask_within(

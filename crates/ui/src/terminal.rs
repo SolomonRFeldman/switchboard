@@ -7,11 +7,15 @@
 //! `switchboard`'s src/mux/terminal.rs, which keeps what the server does
 //! with the answers.
 
+#[cfg(unix)]
 use std::io::Write;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(unix)]
+use std::time::Instant;
 
 pub use vte::ansi::Rgb;
 
+#[cfg(unix)]
 use crate::input::Parser;
 
 /// The colours a terminal said it draws in.
@@ -126,6 +130,7 @@ pub fn queries() -> Vec<u8> {
 
 /// Whether bytes are a terminal's answer to "what are you" (DA1,
 /// `CSI ? … c`), which every terminal gives.
+#[cfg(unix)]
 fn is_attributes(raw: &[u8]) -> bool {
     raw.starts_with(b"\x1b[?") && raw.ends_with(b"c")
 }
@@ -137,6 +142,17 @@ fn is_attributes(raw: &[u8]) -> bool {
 /// the colours and whatever else was read meanwhile (a key typed), for the
 /// program to read as input. Read from the descriptor itself, so nothing is
 /// left in a buffer another reader can't see.
+///
+/// On Windows nothing is asked: the console makes key presses of a
+/// terminal's answers, which would be typed into the program, so it draws as
+/// it does in a terminal that doesn't answer.
+#[cfg(not(unix))]
+pub fn ask(_wait: Duration) -> (Colors, Vec<u8>) {
+    (Colors::default(), Vec::new())
+}
+
+/// `ask` on Unix.
+#[cfg(unix)]
 pub fn ask(wait: Duration) -> (Colors, Vec<u8>) {
     let mut colors = Colors::default();
     let mut rest = Vec::new();
@@ -187,7 +203,7 @@ pub fn ask(wait: Duration) -> (Colors, Vec<u8>) {
     (colors, rest)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

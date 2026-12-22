@@ -6,6 +6,7 @@
 //! json` does.
 
 use crate::common;
+use switchboard_sys::RealPath as _;
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -37,7 +38,7 @@ cat "$HOME/claude-reply""#,
     std::fs::create_dir_all(&work).unwrap();
     let mut client = server.attach(120, 40);
     client.wait_text("$");
-    (server, client, work.canonicalize().unwrap())
+    (server, client, work.real_path().unwrap())
 }
 
 /// What the stand-in answers next: a run that went well in session

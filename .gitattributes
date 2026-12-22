@@ -1,0 +1,3 @@
+# Every text file has Unix's line ends on every computer: the binary carries
+# assets/ as it is on disk, and a script with Windows' ends doesn't run.
+* text=auto eol=lf

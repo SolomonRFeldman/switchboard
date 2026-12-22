@@ -71,15 +71,9 @@ pub enum Report {
     Done(u32),
 }
 
-/// Whether a process runs, by a signal of none.
+/// Whether a process runs.
 fn alive(pid: u32) -> bool {
-    let Ok(pid) = libc::pid_t::try_from(pid) else {
-        return false;
-    };
-    // SAFETY: signal 0 sends nothing; it only asks whether the process is
-    // there.
-    let r = unsafe { libc::kill(pid, 0) };
-    r == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    switchboard_sys::process::is_alive(pid.into())
 }
 
 impl Part for Board {

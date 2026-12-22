@@ -162,7 +162,7 @@ impl Store {
     /// /private, for one.
     pub fn at(dir: impl Into<PathBuf>) -> Store {
         let dir = dir.into();
-        let root = fs::canonicalize(&dir).unwrap_or(dir);
+        let root = switchboard_sys::canonicalize(&dir).unwrap_or(dir);
         Store {
             root,
             state: crate::host::paths::state_dir(),
@@ -178,7 +178,7 @@ impl Store {
     /// real path once it is there.
     pub fn ensure(&mut self) {
         let _ = fs::create_dir_all(self.root.join(TRASH));
-        if let Ok(real) = fs::canonicalize(&self.root) {
+        if let Ok(real) = switchboard_sys::canonicalize(&self.root) {
             self.root = real;
         }
     }
@@ -188,12 +188,12 @@ impl Store {
     pub fn relative(&self, path: &Path) -> String {
         let mut path = path.to_path_buf();
         if let (Some(parent), Some(name)) = (path.parent(), path.file_name())
-            && let Ok(real) = fs::canonicalize(parent)
+            && let Ok(real) = switchboard_sys::canonicalize(parent)
         {
             path = real.join(name);
         }
         match path.strip_prefix(&self.root) {
-            Ok(rel) => rel.to_string_lossy().into_owned(),
+            Ok(rel) => util::slashed(rel),
             Err(_) => path.to_string_lossy().into_owned(),
         }
     }
@@ -1415,7 +1415,7 @@ pub(crate) mod tests {
         assert_eq!(s.lock_note("abc"), Ok(()), "taken again by its holder");
         let file = s.root().join(LOCKS).join("abc");
         // Held by a live process: this test's parent, with its pane.
-        let parent = unsafe { libc::getppid() } as i64;
+        let parent = i64::from(switchboard_sys::process::parent().unwrap());
         fs::write(&file, format!("{parent} %7")).unwrap();
         assert_eq!(
             s.lock_note("abc"),

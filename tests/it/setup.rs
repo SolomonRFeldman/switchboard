@@ -8,10 +8,10 @@ use crate::common;
 use std::fs;
 use std::io::Write;
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
+use switchboard_sys::fs::PermissionsExt;
 
 use serde_json::{Value, json};
 
@@ -42,7 +42,7 @@ fn search_path(bin: &Path, shadows: &Path) -> std::ffi::OsString {
         fs::create_dir_all(&shadow).unwrap();
         for entry in fs::read_dir(&dir).into_iter().flatten().flatten() {
             if entry.file_name() != "lazygit" {
-                let _ = std::os::unix::fs::symlink(entry.path(), shadow.join(entry.file_name()));
+                let _ = switchboard_sys::fs::symlink(entry.path(), shadow.join(entry.file_name()));
             }
         }
         shadow
@@ -244,7 +244,7 @@ fn product() -> Value {
 #[test]
 fn as_a_plugin_the_guided_setup_leaves_your_claude_settings_alone_and_asks_nothing() {
     let h = Home::new("setup-yours");
-    std::os::unix::fs::symlink(BIN, h.path("bin/switchboard")).unwrap();
+    switchboard_sys::fs::symlink(BIN, h.path("bin/switchboard")).unwrap();
     // A settings file of your own, with a statusline Claude Code's
     // /statusline made, and none of Switchboard's part.
     let file = h.path(".claude/settings.json");
@@ -603,7 +603,7 @@ fn snapshot(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
 #[test]
 fn the_guided_setup_writes_the_plugin_and_changes_nothing_the_second_time() {
     let h = Home::new("setup-guided");
-    std::os::unix::fs::symlink(BIN, h.path("bin/switchboard")).unwrap();
+    switchboard_sys::fs::symlink(BIN, h.path("bin/switchboard")).unwrap();
     let plugin = h.path(".local/share/switchboard/claude/plugin");
 
     // --check says what the setup would do, and writes nothing.
@@ -852,7 +852,7 @@ fn a_home_set_up_the_old_way_ends_set_up_as_the_plugin_on_a_new_build_s_first_ru
 #[test]
 fn the_guided_setup_takes_an_earlier_install_out_of_claude_without_asking() {
     let h = Home::new("setup-earlier");
-    std::os::unix::fs::symlink(BIN, h.path("bin/switchboard")).unwrap();
+    switchboard_sys::fs::symlink(BIN, h.path("bin/switchboard")).unwrap();
     let your_hooks = earlier_install(&h);
     let installed = snapshot(&h.path(".claude"));
 
@@ -930,7 +930,7 @@ fn the_allow_rules_switchboard_dropped_go_once_and_a_rule_of_yours_that_differs_
 #[test]
 fn a_claude_code_too_old_for_the_plugin_or_a_policy_against_it_is_said() {
     let h = Home::new("setup-blocked");
-    std::os::unix::fs::symlink(BIN, h.path("bin/switchboard")).unwrap();
+    switchboard_sys::fs::symlink(BIN, h.path("bin/switchboard")).unwrap();
     let plugin = h.path(".local/share/switchboard/claude/plugin");
     let dirs = || ok(&h.run(&["claude-plugin-dirs"]));
     assert_eq!(dirs(), format!("{}\n", plugin.display()));
@@ -1028,7 +1028,7 @@ fn claude_context_gives_an_interactive_session_switchboard_s_instructions_and_a_
 #[test]
 fn only_switchboard_s_lazygit_settings_are_written_never_a_config_of_yours() {
     let h = Home::new("setup-lazygit");
-    std::os::unix::fs::symlink(BIN, h.path("bin/switchboard")).unwrap();
+    switchboard_sys::fs::symlink(BIN, h.path("bin/switchboard")).unwrap();
     let config = h.path(if cfg!(target_os = "macos") {
         "Library/Application Support/lazygit/config.yml"
     } else {
@@ -1308,7 +1308,7 @@ fn respawn_puts_a_program_in_the_pane_s_place_and_tabs_lists_it() {
     assert!(fields[1].ends_with(&format!(":{tab}.{new}")), "{tabs:?}");
     assert_eq!(fields[2], "Shaping: a thing");
     // As the system reads the pane's directory: /private/tmp on a Mac.
-    let tmp = std::fs::canonicalize("/tmp").unwrap();
+    let tmp = switchboard_sys::canonicalize("/tmp").unwrap();
     assert_eq!(fields[5], tmp.to_str().unwrap());
 }
 

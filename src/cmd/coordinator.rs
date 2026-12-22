@@ -23,6 +23,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use switchboard_sys::RealPath as _;
 
 use serde_json::{Value, json};
 
@@ -247,7 +248,7 @@ fn hits_kept(name: &str, text: &str, words: &[String]) -> Vec<String> {
 
 /// Whether `file` is in `folder`, both by their real paths.
 fn inside(file: &Path, folder: &Path) -> bool {
-    match (file.canonicalize(), folder.canonicalize()) {
+    match (file.real_path(), folder.real_path()) {
         (Ok(f), Ok(d)) => f.starts_with(d),
         _ => false,
     }

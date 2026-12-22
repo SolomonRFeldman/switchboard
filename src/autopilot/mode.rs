@@ -40,6 +40,7 @@ use crate::settings::Key;
 use crate::tickets::Kept;
 use std::io;
 use std::path::{Path, PathBuf};
+use switchboard_sys::RealPath as _;
 
 use serde_json::{Map, Value};
 
@@ -495,9 +496,9 @@ impl Mode {
         !self.repo.as_os_str().is_empty()
             && self
                 .repo
-                .canonicalize()
+                .real_path()
                 .ok()
-                .is_some_and(|a| Some(a) == clone.canonicalize().ok())
+                .is_some_and(|a| Some(a) == clone.real_path().ok())
     }
 
     /// What `wt` says refusing to start work from `source` in the

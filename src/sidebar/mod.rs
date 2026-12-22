@@ -374,10 +374,13 @@ mod tests {
         }
         assert_eq!(side.repo_recent.len(), REPOS_RECENT);
         // A path that isn't UTF-8 is never kept.
-        use std::os::unix::ffi::OsStrExt;
-        let odd = PathBuf::from(std::ffi::OsStr::from_bytes(b"/code/\xff"));
-        side.filtered_to(&odd);
-        assert!(!side.repo_recent.contains(&odd));
+        #[cfg(unix)]
+        {
+            use switchboard_sys::ffi::OsStrExt;
+            let odd = PathBuf::from(std::ffi::OsStr::from_bytes(b"/code/\xff"));
+            side.filtered_to(&odd);
+            assert!(!side.repo_recent.contains(&odd));
+        }
         assert_eq!(side.repo_recent[0], PathBuf::from("/code/r24"));
     }
 }

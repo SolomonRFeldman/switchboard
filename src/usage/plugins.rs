@@ -212,9 +212,12 @@ fn good_name(name: &str) -> bool {
         && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
 
-fn is_executable(path: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+/// The program of a plugin's name in `dir`: a file that may be run, on
+/// Windows one named with a program's ending (`demo.exe`, `demo.cmd`).
+fn own_program(dir: &Path, name: &str) -> Option<PathBuf> {
+    switchboard_sys::program_names(dir, name)
+        .into_iter()
+        .find(|p| switchboard_sys::is_program(p))
 }
 
 /// The feeds sidebar.json names, from `user_dir`, else built in, and what
@@ -229,8 +232,7 @@ pub fn load(config: &Value, user_dir: &Path) -> (Vec<Plugin>, Vec<String>) {
         if !good_name(name) || *options == Value::Bool(false) {
             continue;
         }
-        let own = user_dir.join(name);
-        let source = if is_executable(&own) {
+        let source = if let Some(own) = own_program(user_dir, name) {
             Source::Exec(own)
         } else if let Some(builtin) = BUILT_IN.iter().find(|p| p.manifest().name == *name) {
             Source::Builtin(*builtin)
@@ -387,7 +389,10 @@ mod tests {
             plugins.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(),
             vec!["demo", "github"]
         );
-        assert_eq!(plugins[0].source, Source::Exec(dir.join("demo")));
+        assert_eq!(
+            plugins[0].source,
+            Source::Exec(own_program(&dir, "demo").unwrap())
+        );
         assert_eq!(plugins[0].sidebar, 2);
         assert_eq!(plugins[0].options, json!({ "word": "hello", "sidebar": 2 }));
         assert_eq!(
@@ -449,6 +454,7 @@ printf '{"title":"Demo","sidebar":2,"items":[{"id":1,"title":"first %s","state":
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_plugin_that_takes_too_long_is_given_up_on() {
         let dir = temp("slow");

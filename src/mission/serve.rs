@@ -32,6 +32,7 @@ use crate::mux::part::CtxExt;
 use crate::sidebar::history::Sidebar;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+use switchboard_sys::RealPath as _;
 
 use super::answer::AnswerBox;
 use super::ask::Ask;
@@ -3204,13 +3205,9 @@ impl Server {
                                 tree.push(target);
                                 let mut sent = 0;
                                 for pid in tree {
-                                    let Ok(p) = libc::pid_t::try_from(pid) else {
-                                        continue;
-                                    };
-                                    // SAFETY: kill only sends a signal, to the
-                                    // command the stand-in reported just now
-                                    // and the processes under it.
-                                    if unsafe { libc::kill(p, libc::SIGTERM) } == 0 {
+                                    // The command the stand-in reported just
+                                    // now, and the processes under it.
+                                    if switchboard_sys::process::terminate(pid.into()) {
                                         sent += 1;
                                     }
                                 }
@@ -3252,12 +3249,8 @@ impl Server {
                                 {
                                     return format!("{name} had already ended.");
                                 }
-                                let Ok(signaled) = libc::pid_t::try_from(pid) else {
-                                    return format!("{name} had already ended.");
-                                };
-                                // SAFETY: kill only sends a signal; the pid was
-                                // checked just now to be the process offered.
-                                if unsafe { libc::kill(signaled, libc::SIGTERM) } == 0 {
+                                // Checked just now to be the process offered.
+                                if switchboard_sys::process::terminate(pid.into()) {
                                     format!("Ended {name}.")
                                 } else {
                                     format!(
@@ -4379,7 +4372,7 @@ fn merged_worktree(path: &Path) -> Option<(PathBuf, PathBuf)> {
         let text = String::from_utf8_lossy(&out.stdout);
         let real = |p: &str| {
             let p = path.join(p.trim());
-            p.canonicalize().unwrap_or(p)
+            p.real_path().unwrap_or(p)
         };
         let mut lines = text.lines();
         let (root, own, common) = (
@@ -4389,7 +4382,7 @@ fn merged_worktree(path: &Path) -> Option<(PathBuf, PathBuf)> {
         );
         return (own != common).then_some((common, root));
     }
-    let text = path.to_string_lossy();
+    let text = crate::util::slashed(path);
     text.split_once("/.claude/worktrees/")
         .map(|(main, _)| (PathBuf::from(main), path.to_path_buf()))
 }
@@ -5778,7 +5771,7 @@ mod tests {
             ],
         );
         std::fs::create_dir_all(elsewhere.join("src")).unwrap();
-        let real = |p: &Path| p.canonicalize().unwrap();
+        let real = |p: &Path| p.real_path().unwrap();
 
         // A worktree outside .claude/worktrees, from its top or a folder in it.
         let expected = Some((real(&main.join(".git")), real(&elsewhere)));

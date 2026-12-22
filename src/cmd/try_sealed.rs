@@ -64,12 +64,13 @@
 //! is the try's to choose.
 
 use std::fs;
-use std::os::unix::fs::{DirBuilderExt, FileTypeExt, symlink};
-use std::os::unix::net::UnixStream;
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
+use switchboard_sys::RealPath as _;
+use switchboard_sys::fs::{DirBuilderExt, symlink};
+use switchboard_sys::net::UnixStream;
+use switchboard_sys::process::CommandExt;
 
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Map, Value, json};
@@ -433,12 +434,14 @@ pub fn packages_problem(wt: &Path) -> Result<Vec<String>, String> {
         util::read_text(file).ok_or_else(|| format!("{} has no {said}", wt.display()))
     };
     let top = manifest_problem(&read(&wt.join("Cargo.toml"), "Cargo.toml")?)?;
-    let real_top = fs::canonicalize(wt).map_err(|e| format!("{}: {e}", wt.display()))?;
+    let real_top =
+        switchboard_sys::canonicalize(wt).map_err(|e| format!("{}: {e}", wt.display()))?;
     let mut names = vec![top.name.clone()];
     for member in &top.members {
         let said = format!("{member}/Cargo.toml");
         let file = wt.join(member).join("Cargo.toml");
-        let inside = fs::canonicalize(&file).is_ok_and(|real| real.starts_with(&real_top));
+        let inside =
+            switchboard_sys::canonicalize(&file).is_ok_and(|real| real.starts_with(&real_top));
         if !inside {
             return Err(format!(
                 "{said}, a workspace member's, isn't a file inside the worktree"
@@ -600,16 +603,16 @@ fn tool(main_clone: &Path, name: &str) -> Option<PathBuf> {
         .ok()
         .map(|p| PathBuf::from(p.trim()))
         .or_else(|| util::which(name))?
-        .canonicalize()
+        .real_path()
         .ok()?;
     (found.file_name().is_some_and(|n| n != "rustup")).then_some(found)
 }
 
 impl Sealed {
     fn new(real: PathBuf, home: PathBuf, wt: PathBuf) -> Result<Sealed> {
-        let real_real = real.canonicalize().unwrap_or_else(|_| real.clone());
+        let real_real = real.real_path().unwrap_or_else(|_| real.clone());
         let tmp_real = Path::new(try_::ROOT)
-            .canonicalize()
+            .real_path()
             .unwrap_or_else(|_| PathBuf::from(try_::ROOT));
         let home_real = tmp_real.join(name_of(&home));
         let common = crate::worktree::git(&wt, &["rev-parse", "--git-common-dir"])
@@ -617,7 +620,7 @@ impl Sealed {
             .ok_or_else(|| anyhow!("{} has no git directory", wt.display()))?;
         let git_common = wt
             .join(common)
-            .canonicalize()
+            .real_path()
             .context("its git directory can't be read")?;
         let main_clone = git_common
             .parent()
@@ -659,8 +662,7 @@ impl Sealed {
             real_home: self.real_real.clone(),
             user_dir: self.user_dir.clone(),
             tmp: self.tmp_real.clone(),
-            // SAFETY: getuid only reads the process's user id.
-            uid: unsafe { libc::getuid() },
+            uid: switchboard_sys::user_id(),
             readable: vec![
                 self.wt.clone(),
                 self.git_common.clone(),
@@ -676,7 +678,7 @@ impl Sealed {
     fn write_rules(&self) -> Result<()> {
         let dir = sealed_dir();
         fs::create_dir_all(&dir).with_context(|| format!("could not make {}", dir.display()))?;
-        let exe = std::env::current_exe()?.canonicalize()?;
+        let exe = std::env::current_exe()?.real_path()?;
         for (file, text) in [
             (
                 profile_file(&self.home),
@@ -815,8 +817,8 @@ impl Sealed {
         let real = try_::socket_of(&self.home_real);
         socket
             .symlink_metadata()
-            .is_ok_and(|m| m.file_type().is_socket())
-            && socket.canonicalize().ok() == Some(real)
+            .is_ok_and(|m| switchboard_sys::is_socket(&m))
+            && socket.real_path().ok() == Some(real)
             && UnixStream::connect(&socket).is_ok()
     }
 
@@ -1139,16 +1141,7 @@ impl Sealed {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        // SAFETY: setsid is async-signal-safe; a child just forked is no
-        // process group leader, so it can't fail for that.
-        unsafe {
-            command.pre_exec(|| {
-                if libc::setsid() == -1 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                Ok(())
-            });
-        }
+        switchboard_sys::process::detach(&mut command);
         command.spawn().context("couldn't start its server")?;
         let deadline = Instant::now() + Duration::from_secs(20);
         while !self.running() {
@@ -1187,7 +1180,7 @@ pub(crate) fn start(
             anyhow!("not in a git repository: run it in a Switchboard worktree, or name one")
         })?;
     let wt = PathBuf::from(top)
-        .canonicalize()
+        .real_path()
         .context("the worktree can't be read")?;
     if !crate::dev::is_switchboard_clone(&wt) {
         bail!("{} isn't a Switchboard clone", wt.display());
@@ -1287,7 +1280,7 @@ pub(crate) fn start(
 /// socket alone (`sandbox::client`), make a session in its server
 /// (`session`) or stop it (`stop`).
 fn call(home: &Path, what: &str) -> Result<()> {
-    let exe = std::env::current_exe()?.canonicalize()?;
+    let exe = std::env::current_exe()?.real_path()?;
     let words = platform::sandboxed(&client_profile_file(home), &exe).map_err(|e| anyhow!(e))?;
     let (first, rest) = words
         .split_first()
@@ -1459,6 +1452,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_workspace_s_own_packages_are_read_and_nothing_outside_the_worktree() {
         // The top's manifest names its members, and may depend on them
@@ -1620,9 +1614,10 @@ mod tests {
     /// The fetch runs from the empty folder it is given, its home too, and
     /// sets no rustc wrapper, so a cargo config of yours with sccache as
     /// its `rustc-wrapper` can't fail it.
+    #[cfg(unix)]
     #[test]
     fn the_fetch_runs_from_its_empty_folder_with_no_wrapper() {
-        use std::os::unix::fs::PermissionsExt;
+        use switchboard_sys::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("sb-fetch-test-{}", std::process::id()));
         remove(&dir);
         let empty = dir.join("empty");
@@ -1656,7 +1651,7 @@ mod tests {
             .output()
             .unwrap();
         let said = String::from_utf8_lossy(&out.stdout).into_owned();
-        let real = empty.canonicalize().unwrap();
+        let real = empty.real_path().unwrap();
         remove(&dir);
         assert!(
             said.contains(&format!("home={}", empty.display())),

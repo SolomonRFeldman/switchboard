@@ -393,8 +393,8 @@ pub fn parse(answer: &str, told: &Story) -> Option<Habits> {
 /// large to read.
 fn read_inside(top: &Path, path: &str) -> Option<String> {
     let file = top.join(path);
-    let real = std::fs::canonicalize(&file).ok()?;
-    let real_top = std::fs::canonicalize(top).ok()?;
+    let real = switchboard_sys::canonicalize(&file).ok()?;
+    let real_top = switchboard_sys::canonicalize(top).ok()?;
     if !real.starts_with(&real_top) {
         return None;
     }

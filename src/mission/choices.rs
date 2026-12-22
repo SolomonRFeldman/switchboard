@@ -1159,7 +1159,11 @@ mod tests {
         let choices = notice_choices(&note, &[], &c);
         assert_eq!(keys(&choices), "otspx");
         let h = handoff_of(&choices);
-        assert_eq!(h.text, "Note: A (/n/A.md)");
+        assert!(
+            h.text.starts_with("Note: A (") && h.text.ends_with("/n/A.md)"),
+            "{}",
+            h.text
+        );
         assert!(h.prompt.contains("don't read it unless I ask"));
         // A calendar change, a PR's news: by their words and link.
         for notice in [
@@ -1487,6 +1491,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn work_starts_as_the_tabs_own_command_through_the_binary() {
         let runs = |command: &[String], what: &str| command.iter().any(|w| w.contains(what));

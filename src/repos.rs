@@ -52,6 +52,7 @@
 
 use crate::settings::Key;
 use std::path::{Path, PathBuf};
+use switchboard_sys::RealPath as _;
 
 use serde_json::{Map, Value, json};
 
@@ -1719,7 +1720,7 @@ pub fn main_branch(dir: &Path) -> Option<String> {
         .filter(|_| settings::is_on(Key::GITHUB))
         .and_then(on_github)
         .or_else(|| {
-            let (_, common) = crate::sources::landing::git_of(&dir.canonicalize().ok()?)?;
+            let (_, common) = crate::sources::landing::git_of(&dir.real_path().ok()?)?;
             crate::tabs::git::default_branch(&common)
                 .filter(|b| crate::tabs::git::on_origin(&common, b))
         })

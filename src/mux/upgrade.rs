@@ -45,32 +45,38 @@
 //! the server goes on as it was, saying why. The new build keeps whatever
 //! it can take up, says in its log and to whoever asked what it couldn't,
 //! and never ends a program it took up.
+//!
+//! Windows has no exec, and gives a pseudo-console to no other process, so
+//! there each pane's is a small process's of its own (src/mux/keeper.rs),
+//! and what is handed over are the server's pipes to it. The new build is
+//! started beside the old server, inheriting every handle the file names
+//! under the same number, and the old one ends as soon as the file is read,
+//! which it waits for: a build that ends before that leaves the server
+//! going on as it was. The new one takes the server's lock, which goes with
+//! the process there, before it takes anything up, so the two never serve
+//! at once.
 
-use crate::settings::Key;
-use std::ffi::CString;
 use std::io::{self, Write as _};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
-use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
+use switchboard_sys::fs::OpenOptionsExt;
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncWriteExt;
 use tokio::sync::oneshot;
 
+use super::PaneId;
 use super::build_row::{Build, Shown, Steps};
-use super::pane::{HandedPane, Pane, PaneAdopt};
+use super::pane::HandedPane;
 use super::persist::Saved;
 use super::proto::{self, ServerMsg};
-use super::server::{Answer, ClientId, Event, Held, Hold, Loop, PaneSlot, Reply, Server};
-use super::{PaneId, pty};
+use super::server::{Answer, ClientId, Event, Reply, Server};
 use crate::agent::PaneAgent;
+use crate::paths;
 use crate::ui::message::ListRow;
-use crate::{paths, settings};
 
 /// The handover file's shape, which `server --handover-version` prints: a
 /// build is exec'd only when it prints the one this build writes.
@@ -127,10 +133,10 @@ pub struct Handover {
     #[serde(default)]
     pub say_too: bool,
     /// The listening socket's descriptor.
-    pub listener: RawFd,
+    pub listener: i32,
     /// The server lock's descriptor.
     #[serde(default)]
-    pub lock: Option<RawFd>,
+    pub lock: Option<i32>,
     /// Every session and tab, and every pane's options, as persist saves
     /// them (`persist::layout_now`).
     pub layout: Saved,
@@ -139,7 +145,7 @@ pub struct Handover {
     /// The connection of the `switchboard upgrade` that asked, answered by
     /// the new build.
     #[serde(default)]
-    pub asker: Option<RawFd>,
+    pub asker: Option<i32>,
     /// The terminal whose key asked, told once it is done.
     #[serde(default)]
     pub client: Option<u32>,
@@ -212,27 +218,22 @@ pub struct Handover {
     pub phone_looks: Vec<(PaneId, Vec<crate::phone::looks::Kept>)>,
 }
 
+#[path = "upgrade_in_place.rs"]
+mod in_place;
+pub(super) use in_place::hand_over;
+pub use in_place::{adopt, take_up};
+
 impl Handover {
     /// Every descriptor handed over, kept open across the exec.
-    pub fn fds(&self) -> Vec<RawFd> {
+    pub fn fds(&self) -> Vec<i32> {
         let mut fds = vec![self.listener];
         fds.extend(self.lock);
         fds.extend(self.asker);
         fds.extend(self.panes.iter().map(|p| p.fd));
+        fds.extend(self.panes.iter().filter_map(|p| p.fd_input));
         fds.extend(self.clients.iter().map(|c| c.fd));
         fds
     }
-}
-
-/// Reads the handover and closes every descriptor the build before left
-/// open but didn't hand over, before this build opens any of its own: a
-/// build from before `pty::close_on_exec_all_but` carried over whatever a
-/// library opened without close-on-exec, which nothing here knows or
-/// closes.
-pub fn take_up(file: &Path) -> Result<Handover> {
-    let handover = read_file(file)?;
-    pty::close_all_but(&handover.fds());
-    Ok(handover)
 }
 
 /// An attached terminal handed over: its connection by descriptor, where it
@@ -240,7 +241,7 @@ pub fn take_up(file: &Path) -> Result<Handover> {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HandedClient {
     pub id: u32,
-    pub fd: RawFd,
+    pub fd: i32,
     pub session: String,
     pub cols: u16,
     pub rows: u16,
@@ -344,42 +345,6 @@ pub fn check(binary: &Path) -> Result<(), String> {
     }
 }
 
-/// Replaces this process with `binary`, as `switchboard server --handover
-/// <file>`; returns only if that fails, with why.
-fn exec(binary: &Path, file: &Path) -> io::Error {
-    use std::os::unix::ffi::OsStrExt;
-    let cstr =
-        |bytes: &[u8]| CString::new(bytes).map_err(|_| io::Error::other("a path with a NUL"));
-    let path = match cstr(binary.as_os_str().as_bytes()) {
-        Ok(p) => p,
-        Err(e) => return e,
-    };
-    let file = match cstr(file.as_os_str().as_bytes()) {
-        Ok(f) => f,
-        Err(e) => return e,
-    };
-    // Named `switchboard`, whatever the file is called, so it runs the
-    // server rather than a command a link's name would choose.
-    let args = [
-        c"switchboard".to_owned(),
-        c"server".to_owned(),
-        c"--handover".to_owned(),
-        file,
-    ];
-    let mut argv: Vec<*const libc::c_char> = args.iter().map(|a| a.as_ptr()).collect();
-    argv.push(std::ptr::null());
-    // SAFETY: signals blocked in this thread would stay blocked in the new
-    // program, so none are; execv reads the NUL-terminated strings and the
-    // NULL-terminated list, which outlive the call.
-    unsafe {
-        let mut none: libc::sigset_t = std::mem::zeroed();
-        libc::sigemptyset(&mut none);
-        libc::pthread_sigmask(libc::SIG_SETMASK, &none, std::ptr::null_mut());
-        libc::execv(path.as_ptr(), argv.as_ptr());
-    }
-    io::Error::last_os_error()
-}
-
 // ── The old server's side ───────────────────────────────────────────────────
 
 /// What the server keeps of an upgrade under way.
@@ -445,7 +410,7 @@ pub enum UpgradeEvent {
 pub struct Done {
     client: Option<ClientId>,
     /// The `switchboard upgrade` that asked, answered with it.
-    asker: Option<OwnedFd>,
+    asker: Option<switchboard_sys::net::UnixStream>,
     text: String,
     lost: bool,
     say_too: bool,
@@ -928,63 +893,12 @@ impl Server {
     }
 }
 
-/// Runs whatever has come in and draws, as the server's loop does.
-fn drain(server: &mut Server, lp: &mut Loop<'_>) {
-    while let Ok(event) = lp.pane_rx.try_recv() {
-        server.pane_event(event);
-    }
-    while let Ok(event) = lp.rx.try_recv() {
-        server.handle(event);
-    }
-    server.draw_dirty();
-}
-
-/// The server's loop, for up to `SETTLE`, until every pane is paused and
-/// the commands under way answered: a pane started meanwhile is paused
-/// too, and a terminal attached meanwhile stops reading (`paused` holds
-/// those told).
-async fn settle(
-    server: &mut Server,
-    lp: &mut Loop<'_>,
-    paused: &mut std::collections::HashSet<ClientId>,
-) -> bool {
-    let deadline = Instant::now() + SETTLE;
-    loop {
-        drain(server, lp);
-        for slot in server.panes.values() {
-            slot.pane.pause();
-        }
-        for (id, c) in &server.clients {
-            if paused.insert(*id) {
-                let _ = c.hold.send(Hold::Pause);
-            }
-        }
-        let parked = server.panes.values().all(|s| s.pane.parked());
-        let answered = lp.busy.load(Ordering::SeqCst) == 0;
-        if (parked && answered) || Instant::now() >= deadline {
-            drain(server, lp);
-            return parked;
-        }
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
-}
-
-/// The connection that asked, handed back by its task to be answered by
-/// the new build.
-async fn take_asker(asker: oneshot::Sender<Answer>) -> Option<OwnedFd> {
-    let (tx, rx) = oneshot::channel();
-    asker.send(Answer::Keep(tx)).ok()?;
-    let stream = tokio::time::timeout(ASKER_WAIT, rx).await.ok()?.ok()?;
-    stream.into_std().ok().map(OwnedFd::from)
-}
-
 /// Answers a `switchboard upgrade` on its connection.
-async fn answer(stream: OwnedFd, reply: Reply) {
-    let std = std::os::unix::net::UnixStream::from(stream);
+async fn answer(std: switchboard_sys::net::UnixStream, reply: Reply) {
     if std.set_nonblocking(true).is_err() {
         return;
     }
-    let Ok(mut stream) = tokio::net::UnixStream::from_std(std) else {
+    let Ok(mut stream) = switchboard_sys::aio::UnixStream::from_std(std) else {
         return;
     };
     let msg = ServerMsg::Reply {
@@ -999,406 +913,7 @@ async fn answer(stream: OwnedFd, reply: Reply) {
     .await;
 }
 
-/// The handover, from the server's loop once an upgrade is due: everything
-/// paused and answered, the handover file written, every descriptor it
-/// names left open across the exec, and the new build exec'd in this
-/// process's place. Returns only when that couldn't be done, with
-/// everything going on as before.
-pub(super) async fn hand_over(server: &mut Server, lp: &mut Loop<'_>) {
-    let upgrade = server.parts.try_get_mut::<Upgrade>();
-    let Some(pending) = upgrade.and_then(|u| u.pending.take()) else {
-        return;
-    };
-    let binary = pending.on.clone();
-    let pending_note = pending.note.clone();
-    server.part_mut::<Upgrade>().handing = true;
-    let client = pending.client;
-    let say_too = pending.say_too;
-    let asker = match pending.asker {
-        Some(asker) => take_asker(asker).await,
-        None => None,
-    };
-    let Some(listener) = lp.acceptor.stop().await else {
-        server.part_mut::<Upgrade>().handing = false;
-        lp.acceptor.restart(None);
-        fail(
-            server,
-            asker,
-            client,
-            say_too,
-            "its socket couldn't be handed over".into(),
-        )
-        .await;
-        return;
-    };
-    // The terminals' keys wait in their sockets from here on.
-    let mut paused = std::collections::HashSet::new();
-    let parked = settle(server, lp, &mut paused).await;
-    let why_not = if server.quit {
-        Some("the server is ending".to_string())
-    } else if server.sessions.is_empty() {
-        Some("no tabs are left to keep".to_string())
-    } else if !parked {
-        Some("a pane's terminal didn't stop in time".to_string())
-    } else {
-        None
-    };
-    if let Some(why) = why_not {
-        resume(server, lp, listener, Vec::new());
-        fail(server, asker, client, say_too, why).await;
-        return;
-    }
-    super::persist::finish_writing(server);
-    let held = take_clients(server).await;
-
-    let file = paths::state_dir().join(FILE);
-    let mut panes = Vec::new();
-    for slot in server.panes.values_mut() {
-        panes.push(slot.pane.hand_over());
-    }
-    let given_links = server.part_mut::<crate::views::Views>().given.records();
-    let mut handover = Handover {
-        history: Vec::new(),
-        version: VERSION,
-        from: crate::update::version_line(),
-        from_commit: super::behind::built_from().unwrap_or_default(),
-        note: pending_note,
-        say_too,
-        listener: listener.as_raw_fd(),
-        lock: super::socket::lock_fd(),
-        layout: super::persist::layout_now(server),
-        panes,
-        asker: asker.as_ref().map(AsRawFd::as_raw_fd),
-        client: client.map(|c| c.0),
-        cell: server.terminal.cell,
-        agents: server.agents.records(),
-        agent_dirs: server.agents.said_dirs(),
-        next_pane: server.next_pane,
-        next_tab: server.next_tab,
-        images: Vec::new(),
-        asked_cell: server.terminal.asked_cell,
-        given: given_links
-            .iter()
-            .map(|(pane, kept)| {
-                let urls = kept.iter().filter(|k| k.prompt).map(|k| k.url.clone());
-                (*pane, urls.collect())
-            })
-            .collect(),
-        given_links,
-        awake_by_hand: false,
-        slots: Default::default(),
-        written_panes: super::persist::written_panes(server),
-        coordinator: None,
-        #[cfg(feature = "coordinator")]
-        coordinator_state: Default::default(),
-        #[cfg(feature = "phone")]
-        phone_looks: Vec::new(),
-        clients: held
-            .iter()
-            .filter_map(|(id, held)| {
-                let c = server.clients.get(id)?;
-                Some(HandedClient {
-                    id: id.0,
-                    fd: held.stream.as_raw_fd(),
-                    session: c.session.clone(),
-                    cols: c.cols,
-                    rows: c.rows,
-                    term: c.term.clone(),
-                    idle_ms: c.activity.elapsed().as_millis() as u64,
-                    // What its parser held came before the frame half read.
-                    input: [server.held_keys(*id), held.input.clone()].concat(),
-                    output: held.output.clone(),
-                    mouse_at: c.mouse_at,
-                })
-            })
-            .collect(),
-    };
-    server.parts_hand_over(&mut handover);
-    let fds = handover.fds();
-    let why = match write_file(&file, &handover) {
-        Err(e) => format!(
-            "the handover couldn't be written to {} ({e})",
-            paths::tilde(&file)
-        ),
-        Ok(()) => {
-            eprintln!(
-                "switchboard server: restarting on {} in place, handing over {} panes and {} terminals",
-                paths::tilde(&binary),
-                handover.panes.len(),
-                handover.clients.len()
-            );
-            // `caffeinate -w` would wait on this pid for the new build too.
-            server.parts_before_exec();
-            pty::close_on_exec_all_but(&fds);
-            let opened = fds.iter().all(|fd| pty::set_cloexec(*fd, false).is_ok());
-            let failed = if opened {
-                exec(&binary, &file)
-            } else {
-                io::Error::other("its descriptors couldn't be kept open")
-            };
-            for fd in &fds {
-                let _ = pty::set_cloexec(*fd, true);
-            }
-            let _ = std::fs::remove_file(&file);
-            format!("{} couldn't be started ({failed})", paths::tilde(&binary))
-        }
-    };
-    resume(server, lp, listener, held);
-    fail(server, asker, client, say_too, why).await;
-}
-
-/// Every attached terminal's connection, given back by its task once what
-/// is queued for it is written (for a moment at most). One leaving anyway
-/// is let go; one that doesn't answer is closed with the old process.
-async fn take_clients(server: &mut Server) -> Vec<(ClientId, Held)> {
-    let mut asked = Vec::new();
-    for (id, c) in &server.clients {
-        let (tx, rx) = oneshot::channel();
-        if c.hold.send(Hold::Give(tx)).is_ok() {
-            asked.push((*id, rx));
-        }
-    }
-    let mut held = Vec::new();
-    for (id, rx) in asked {
-        match tokio::time::timeout(ASKER_WAIT, rx).await {
-            Ok(Ok(Some(h))) => held.push((id, h)),
-            _ => {
-                server.clients.remove(&id);
-            }
-        }
-    }
-    held
-}
-
-/// After a handover that didn't happen: the panes read and write again, the
-/// terminals' connections are served again (`held`, given back, or those
-/// only paused), and the socket takes connections again.
-fn resume(
-    server: &mut Server,
-    lp: &mut Loop<'_>,
-    listener: std::os::unix::net::UnixListener,
-    held: Vec<(ClientId, Held)>,
-) {
-    server.part_mut::<Upgrade>().handing = false;
-    for slot in server.panes.values() {
-        slot.pane.resume();
-    }
-    if held.is_empty() {
-        for c in server.clients.values() {
-            let _ = c.hold.send(Hold::Resume);
-        }
-    }
-    for (id, held) in held {
-        server.resume_client(id, held);
-    }
-    lp.acceptor.restart(Some(listener));
-}
-
-/// Says why a handover didn't happen, to whoever asked.
-async fn fail(
-    server: &mut Server,
-    asker: Option<OwnedFd>,
-    client: Option<ClientId>,
-    say_too: bool,
-    why: String,
-) {
-    if matches!(server.part_mut::<Upgrade>().shown, Some(Shown::Building(_))) {
-        server.part_mut::<Upgrade>().shown = None;
-        server.build_changed();
-    }
-    let text = format!("Switchboard can't restart on the new build: {why}. It goes on as it was.");
-    eprintln!("switchboard server: {text}");
-    if asker.is_none() || say_too {
-        server.say(client, &text);
-    }
-    if let Some(stream) = asker {
-        answer(stream, Reply::fail(text)).await;
-    }
-}
-
-// ── The new build's side ────────────────────────────────────────────────────
-
-/// Takes up what a server handed over, after the server is set up and
-/// before its loop starts: each pane (`Pane::adopt`), then the sessions and
-/// tabs around them, each pane's Claude's state, and the size of a cell;
-/// then each program is told its size again, and whoever asked is told how
-/// it went. A pane that can't be taken up is said in the log and to whoever
-/// asked, and its terminal is left open, so its program isn't hung up.
-pub fn adopt(server: &mut Server, mut handover: Handover) {
-    let mut lost: Vec<String> = Vec::new();
-    let opts: std::collections::HashMap<PaneId, _> = handover
-        .layout
-        .sessions
-        .iter()
-        .flat_map(|s| s.tabs.iter())
-        .flat_map(|t| t.panes.iter())
-        .map(|p| (p.id, p.opts.clone()))
-        .collect();
-    let extended_keys = settings::is_on(Key::EXTENDED_KEYS);
-    server.terminal.cell = handover.cell;
-    for handed in std::mem::take(&mut handover.panes) {
-        let id = handed.id;
-        let taken = adopt_pane(server, handed, extended_keys);
-        match taken {
-            Ok(mut pane) => {
-                if let Some(cell) = server.terminal.cell {
-                    pane.set_cell(cell);
-                }
-                pane.set_colors(server.terminal.colors);
-                server.panes.insert(
-                    id,
-                    PaneSlot {
-                        pane,
-                        tab: super::TabId(0),
-                        opts: opts.get(&id).cloned().unwrap_or_default(),
-                        copy: None,
-                        left_at: None,
-                    },
-                );
-            }
-            Err(e) => lost.push(format!("pane {id} ({e:#})")),
-        }
-    }
-    server.next_pane = server.next_pane.max(handover.next_pane);
-    server.next_tab = server.next_tab.max(handover.next_tab);
-    server.terminal.asked_cell = handover.asked_cell;
-    // Before the layout, which names each tab from its pane's directory.
-    for (id, group, dir) in &handover.agent_dirs {
-        if server.panes.contains_key(id) {
-            server.agents.moved(*id, *group, dir);
-        }
-    }
-    // The coordinator's pane is held out of the layout, which would give a
-    // pane no tab holds a tab of its own, and put back as its (src/coordinator);
-    // a build without the coordinator closes it.
-    let coordinator = handover
-        .coordinator
-        .and_then(|p| Some((p, server.panes.remove(&p)?)));
-    super::persist::adopt_layout(server, handover.layout.clone());
-    #[cfg(feature = "coordinator")]
-    if let Some((pane, mut slot)) = coordinator {
-        slot.tab = crate::coordinator::TAB;
-        server.panes.insert(pane, slot);
-    }
-    #[cfg(not(feature = "coordinator"))]
-    drop(coordinator);
-    server.parts_take_up(&handover);
-    for (id, agent) in handover.agents {
-        if server.panes.contains_key(&id) {
-            server.agents.put(id, agent);
-        }
-    }
-    if handover.given_links.is_empty() {
-        for (id, links) in handover.given {
-            if server.panes.contains_key(&id) {
-                server
-                    .part_mut::<crate::views::Views>()
-                    .given
-                    .put_untimed(id, links);
-            }
-        }
-    }
-    for (id, links) in handover.given_links {
-        if server.panes.contains_key(&id) {
-            server
-                .part_mut::<crate::views::Views>()
-                .given
-                .put(id, links);
-        }
-    }
-    super::persist::take_written_panes(server, handover.written_panes);
-    // The one used longest ago first, so the one used last sizes its
-    // session, as it did.
-    let mut clients = handover.clients;
-    clients.sort_by_key(|c| std::cmp::Reverse(c.idle_ms));
-    for c in clients {
-        if !pty::is_open(c.fd) {
-            lost.push(format!("terminal {}", c.id));
-            continue;
-        }
-        let _ = pty::set_cloexec(c.fd, true);
-        // SAFETY: handed over open, and owned by nothing else here.
-        let stream = unsafe { std::os::unix::net::UnixStream::from_raw_fd(c.fd) };
-        if let Err(e) = server.adopt_client(
-            ClientId(c.id),
-            stream,
-            &c.session,
-            c.cols,
-            c.rows,
-            c.term,
-            Duration::from_millis(c.idle_ms),
-            c.input,
-            c.output,
-        ) {
-            lost.push(format!("terminal {} ({e:#})", c.id));
-        } else if let Some(client) = server.clients.get_mut(&ClientId(c.id)) {
-            client.mouse_at = c.mouse_at;
-        }
-    }
-    for slot in server.panes.values() {
-        slot.pane.remind_size();
-    }
-    let tabs = server.tabs.len();
-    let mut text = format!(
-        "Switchboard restarted on {} in place of {}, keeping {} {} in {} {}.",
-        crate::update::version_line(),
-        if handover.from.is_empty() {
-            "the build before".to_string()
-        } else {
-            handover.from
-        },
-        server.panes.len(),
-        if server.panes.len() == 1 {
-            "pane"
-        } else {
-            "panes"
-        },
-        tabs,
-        if tabs == 1 { "tab" } else { "tabs" },
-    );
-    if !lost.is_empty() {
-        text.push_str(&format!(" It couldn't take up {}.", lost.join(", ")));
-    }
-    if !handover.note.is_empty() {
-        text.push_str(&format!(" {}", handover.note));
-    }
-    eprintln!("switchboard server: {text}");
-    server.restarted();
-    #[cfg(feature = "phone")]
-    crate::phone::serve::Phone::after_upgrade(server);
-    let asker = handover.asker.filter(|fd| pty::is_open(*fd)).map(|fd| {
-        let _ = pty::set_cloexec(fd, true);
-        // SAFETY: handed over open, and owned by nothing else here.
-        unsafe { OwnedFd::from_raw_fd(fd) }
-    });
-    let done = Done {
-        client: handover.client.map(ClientId),
-        asker,
-        text,
-        lost: !lost.is_empty(),
-        say_too: handover.say_too,
-    };
-    // The commits between the two builds, read from the clone off the
-    // server's task; none to read (a release build, a build before the
-    // handover named its commit) and it is said as it is.
-    let new = super::behind::built_from();
-    let old = Some(handover.from_commit).filter(|c| !c.is_empty());
-    match (old, new) {
-        (Some(old), Some(new)) if old != new && tokio::runtime::Handle::try_current().is_ok() => {
-            let tx = server.tx.clone();
-            tokio::task::spawn_blocking(move || {
-                let list = super::latest::checkout()
-                    .map(|c| brought(&c.dir, &old, &new))
-                    .unwrap_or_default();
-                let _ = tx.send(Event::to::<Upgrade>(UpgradeEvent::Brought(
-                    Box::new(done),
-                    list,
-                )));
-            });
-        }
-        _ => server.restart_done(done, Vec::new()),
-    }
-}
+// ── What is said once it's done ─────────────────────────────────────────────
 
 impl Server {
     /// Says the restart's done message, the commits it brought under it: to
@@ -1444,38 +959,6 @@ impl Server {
     }
 }
 
-/// One pane taken up. The program goes on whatever happens: the terminal is
-/// taken up through a copy of its descriptor, and the one handed over is
-/// closed only once the copy is in use, so a pane that can't be taken up
-/// leaves its terminal open.
-fn adopt_pane(server: &Server, handed: HandedPane, extended_keys: bool) -> Result<Pane> {
-    if !pty::is_open(handed.fd) {
-        bail!("its terminal's descriptor {} isn't open", handed.fd);
-    }
-    let _ = pty::set_cloexec(handed.fd, true);
-    let copy = pty::duplicate(handed.fd).context("copying its terminal's descriptor")?;
-    let pane = Pane::adopt(
-        PaneAdopt {
-            id: handed.id,
-            master: copy,
-            pid: handed.pid,
-            cols: handed.cols,
-            rows: handed.rows,
-            scrollback: super::server::HISTORY,
-            extended_keys,
-            input: handed.input,
-            hung_up: handed.hung_up,
-            screen: handed.screen,
-            tail: handed.tail,
-        },
-        server.pane_tx.clone(),
-    )?;
-    // SAFETY: the descriptor handed over, owned by nothing else, now that
-    // the pane holds its copy.
-    drop(unsafe { OwnedFd::from_raw_fd(handed.fd) });
-    Ok(pane)
-}
-
 super::part::core_part!(Upgrade, "the restart on a new build", UpgradeEvent => upgrade_event);
 
 #[cfg(test)]
@@ -1484,7 +967,7 @@ mod tests {
     use crate::mux::persist::{SavedSession, SavedTab};
     use crate::mux::trail::Place;
     use crate::mux::{TabId, layout::Layout};
-    use std::os::unix::fs::PermissionsExt;
+    use switchboard_sys::fs::PermissionsExt;
 
     fn sample() -> Handover {
         Handover {
@@ -1537,6 +1020,7 @@ mod tests {
             panes: vec![HandedPane {
                 id: PaneId(4),
                 fd: 9,
+                fd_input: None,
                 pid: Some(1234),
                 cols: 80,
                 rows: 24,
@@ -1644,7 +1128,11 @@ mod tests {
         std::fs::write(&file, "left from before").unwrap();
         write_file(&file, &sample()).unwrap();
         let mode = std::fs::metadata(&file).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o600, "what panes show is yours alone");
+        assert_eq!(
+            mode & 0o777 & !switchboard_sys::fs::ALWAYS,
+            0o600,
+            "what panes show is yours alone"
+        );
         let read = read_file(&file).unwrap();
         assert!(!file.exists(), "removed once read");
         assert_eq!(read.panes, sample().panes);
@@ -1755,6 +1243,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn only_a_binary_that_answers_this_version_passes() {
         use crate::stand_in::Release;

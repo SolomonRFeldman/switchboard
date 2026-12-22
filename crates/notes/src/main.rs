@@ -16,10 +16,7 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     // A pipe closed by what reads it (`| head`) ends the program quietly.
-    // SAFETY: setting a signal's disposition back to its default.
-    unsafe {
-        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
-    }
+    switchboard_sys::process::end_with_the_pipe();
     let host = Arc::new(switchboard_notes::host::Alone::new());
     // Its folders are its owner's alone before anything is kept in them:
     // the palette's picks and the app's socket name your notes.

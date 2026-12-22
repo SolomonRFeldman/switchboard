@@ -8,12 +8,13 @@
 //! pane's shell, in the test's own home, so the shell stands in for Claude.
 
 use crate::common;
+use switchboard_sys::RealPath as _;
 
 use std::io::Write;
-use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
+use switchboard_sys::net::UnixStream;
 
 use common::{TempDir, TestServer, stand_in};
 use serde_json::{Value, json};
@@ -1463,7 +1464,7 @@ fn a_tab_follows_the_directory_its_claude_works_in_and_never_a_removed_one() {
     // process (here the shell in front) never follows.
     let moved = server.home.join("moved");
     std::fs::create_dir_all(&moved).unwrap();
-    let moved = moved.canonicalize().unwrap();
+    let moved = moved.real_path().unwrap();
     hook(
         &server,
         &pane,
@@ -1509,7 +1510,7 @@ fn a_restart_keeps_the_directory_an_idle_claude_works_in_until_it_ends() {
     client.wait_text("in-front");
     let moved = server.home.join("moved");
     std::fs::create_dir_all(&moved).unwrap();
-    let moved = moved.canonicalize().unwrap();
+    let moved = moved.real_path().unwrap();
     hook(
         &server,
         &pane,
@@ -1555,7 +1556,7 @@ fn a_session_ending_hands_the_tab_back_to_its_program_s_directory() {
 
     let moved = server.home.join("moved");
     std::fs::create_dir_all(&moved).unwrap();
-    let moved = moved.canonicalize().unwrap();
+    let moved = moved.real_path().unwrap();
     hook(
         &server,
         &pane,

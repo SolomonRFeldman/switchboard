@@ -237,28 +237,23 @@ fn reserve(held: &Held, img: RgbaImage) -> Result<RgbaImage, String> {
 /// own. Only a folder of yours (not a link) named for a view whose process
 /// is gone.
 fn remove_dead_dirs(temp: &std::path::Path) {
-    use std::os::unix::fs::MetadataExt;
     let Ok(entries) = std::fs::read_dir(temp) else {
         return;
     };
-    // SAFETY: geteuid has no preconditions.
-    let me = unsafe { libc::geteuid() };
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
         let Some(pid) = name
             .strip_prefix("switchboard-view-")
             .and_then(|rest| rest.split_once('-'))
-            .and_then(|(pid, _)| pid.parse::<i32>().ok())
+            .and_then(|(pid, _)| pid.parse::<i64>().ok())
         else {
             continue;
         };
         let Ok(meta) = std::fs::symlink_metadata(entry.path()) else {
             continue;
         };
-        // SAFETY: signal 0 only asks whether the process is there.
-        let gone = unsafe { libc::kill(pid, 0) } != 0
-            && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
-        if meta.is_dir() && meta.uid() == me && gone {
+        let gone = !switchboard_sys::process::is_alive(pid);
+        if meta.is_dir() && switchboard_sys::is_yours(&meta) && gone {
             let _ = std::fs::remove_dir_all(entry.path());
         }
     }
@@ -269,7 +264,7 @@ fn remove_dead_dirs(temp: &std::path::Path) {
 /// that is there already, so nothing another account made first is written
 /// through.
 pub(crate) fn private_dir(pid: u32) -> PathBuf {
-    use std::os::unix::fs::DirBuilderExt;
+    use switchboard_sys::fs::DirBuilderExt;
     let mut dir = std::env::temp_dir().join(format!("switchboard-view-{pid}"));
     for attempt in 0u32..16 {
         let nanos = std::time::SystemTime::now()
@@ -934,7 +929,7 @@ mod tests {
 
     #[test]
     fn chromes_folder_is_made_fresh_and_yours_alone() {
-        use std::os::unix::fs::PermissionsExt;
+        use switchboard_sys::fs::PermissionsExt;
         let (a, b) = (private_dir(1), private_dir(1));
         assert_ne!(a, b);
         for dir in [&a, &b] {

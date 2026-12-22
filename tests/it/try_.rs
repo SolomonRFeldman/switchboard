@@ -426,7 +426,7 @@ fn a_sealed_try_reads_nothing_of_yours_writes_nothing_of_yours_and_reaches_no_so
     // A socket of yours, as Notes' or Neovim's, taking commands from
     // whoever connects.
     let sock = s.real.join("s.sock");
-    let listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+    let listener = switchboard_sys::net::UnixListener::bind(&sock).unwrap();
     std::thread::spawn(move || for _ in listener.incoming() {});
     // Another try's home, which may link your files.
     let other = PathBuf::from("/tmp/sb-0000beef");

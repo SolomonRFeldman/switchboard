@@ -8,9 +8,9 @@
 use crate::common;
 
 use std::fs;
-use std::os::unix::fs::symlink;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
+use switchboard_sys::fs::symlink;
 
 use common::stand_in::{self, Claude, sh_quote};
 use common::{BIN, TempDir, TestServer};
@@ -1188,7 +1188,7 @@ fn a_low_on_a_file_linked_from_outside_is_triaged() {
     git(home, &work, &["push", "-q", "origin", "main"]);
     fs::write(work.join(".git/info/exclude"), "linked.json\n").unwrap();
     fs::write(home.join("outside.json"), "{}\n").unwrap();
-    std::os::unix::fs::symlink(home.join("outside.json"), work.join("linked.json")).unwrap();
+    switchboard_sys::fs::symlink(home.join("outside.json"), work.join("linked.json")).unwrap();
     fs::write(work.join("b.txt"), "b\n").unwrap();
     git(home, &work, &["add", "b.txt"]);
     git(home, &work, &["commit", "-q", "-m", "A change"]);

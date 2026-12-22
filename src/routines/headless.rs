@@ -384,7 +384,7 @@ pub fn start(
         std::env::var("PATH").unwrap_or_default(),
         paths::home_join(".local/bin").display()
     );
-    let mut cmd = std::process::Command::new("claude");
+    let mut cmd = std::process::Command::new(crate::util::program("claude"));
     cmd.args(args)
         .current_dir(cwd)
         .env("PATH", path)
@@ -396,7 +396,7 @@ pub fn start(
         .stderr(err);
     // A group of its own, so ending it ends whatever it started too (a
     // wrapper script's Claude, Claude's own tools).
-    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+    switchboard_sys::process::CommandExt::process_group(&mut cmd, 0);
     crate::setup::plugin::headless(&mut cmd);
     let mut child = match cmd.spawn() {
         Ok(c) => c,
@@ -416,6 +416,13 @@ pub fn start(
 
 /// Whether the run's process has ended: reaped here when it is this
 /// process's child (as it stays across an upgrade's exec), else gone.
+#[cfg(windows)]
+pub fn ended(pid: u32, born: u64) -> bool {
+    !is_run(pid, born)
+}
+
+/// `ended` on Unix.
+#[cfg(unix)]
 pub fn ended(pid: u32, born: u64) -> bool {
     let Ok(pid) = libc::pid_t::try_from(pid) else {
         return true;
@@ -462,16 +469,14 @@ fn is_claude(pid: u32) -> bool {
 /// Ends a run's process, gently or (`hard`) at once, only while it is
 /// still the run's, so an id taken up by another process is never signaled.
 pub fn stop(pid: u32, born: u64, hard: bool) {
-    let Ok(id) = libc::pid_t::try_from(pid) else {
-        return;
-    };
     if !is_run(pid, born) {
         return;
     }
-    let signal = if hard { libc::SIGKILL } else { libc::SIGTERM };
-    // SAFETY: a signal to the run's own process group, which it leads.
-    unsafe {
-        libc::kill(-id, signal);
+    // The run's own process group, which it leads.
+    if hard {
+        switchboard_sys::process::kill_group(pid.into());
+    } else {
+        switchboard_sys::process::terminate_group(pid.into());
     }
 }
 

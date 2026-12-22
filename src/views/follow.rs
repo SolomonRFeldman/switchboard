@@ -43,11 +43,11 @@
 //! so a view left open asks nothing of a service turned off since.
 
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
+use switchboard_sys::net::{UnixListener, UnixStream};
 
 use serde_json::Value;
 

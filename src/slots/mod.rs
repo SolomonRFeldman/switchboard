@@ -650,6 +650,7 @@ mod tests {
         assert_eq!(held.index, 0);
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_killed_holders_slot_is_free_at_once() {
         let d = scratch("killed");

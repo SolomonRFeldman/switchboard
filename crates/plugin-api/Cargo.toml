@@ -11,6 +11,8 @@ publish = false
 path = "src/lib.rs"
 
 [dependencies]
+# What it asks of the system by Unix's names, on Windows too (crates/sys).
+switchboard-sys = { path = "../sys" }
 anyhow = "1"
 libc = "0.2"
 serde = { version = "1", features = ["derive"] }

@@ -11,9 +11,10 @@
 //! Also here, for the demo alone: `demo-services <home>`, its services'
 //! process, and `demo-stand-in <name>`, its stand-in programs.
 
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use switchboard_sys::RealPath as _;
+use switchboard_sys::process::CommandExt;
 
 use anyhow::{Result, anyhow, bail};
 
@@ -110,7 +111,7 @@ fn run(mode: Mode, reset: bool, size: (u16, u16)) -> Result<ExitCode> {
         );
     }
     let bin = std::env::current_exe()
-        .and_then(|b| b.canonicalize())
+        .and_then(|b| b.real_path())
         .map_err(|e| anyhow!("can't find the binary running: {e}"))?;
     demo::check_home(&home)?;
     if reset || !demo::laid_out_now(&home) {

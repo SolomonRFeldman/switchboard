@@ -54,6 +54,7 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::LazyLock;
+use switchboard_sys::RealPath as _;
 
 use regex::Regex;
 use serde_json::{Value, json};
@@ -726,7 +727,7 @@ fn pick_item(root: &Path, note_name: &str) -> Result<Option<usize>, String> {
     // found by its real path (a notes folder may be a link).
     let given = crate::notes::store::notes_dir();
     let dir = given
-        .canonicalize()
+        .real_path()
         .map_err(|_| format!("no notes directory at {}", given.display()))?;
     let file = note::note_file(&dir, note_name)?;
     let name = file

@@ -33,7 +33,6 @@
 //! (which `extkeys` watches the output for), the old bytes otherwise, as
 //! tmux's `extended-keys on` gave them.
 
-use std::ffi::OsString;
 use std::io;
 use std::ops::Range;
 use std::path::PathBuf;
@@ -93,7 +92,7 @@ pub struct PaneSpawn {
 #[derive(Debug)]
 pub struct PaneAdopt {
     pub id: PaneId,
-    pub master: std::os::fd::OwnedFd,
+    pub master: super::pty::Master,
     pub pid: Option<u32>,
     pub cols: u16,
     pub rows: u16,
@@ -116,6 +115,9 @@ pub struct PaneAdopt {
 pub struct HandedPane {
     pub id: PaneId,
     pub fd: i32,
+    /// On Windows, where a terminal is two pipes, the one written to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fd_input: Option<i32>,
     #[serde(default)]
     pub pid: Option<u32>,
     pub cols: u16,
@@ -352,7 +354,8 @@ impl Pane {
         // argv[0]), as terminals do, and in $HOME when no directory is
         // given or the one given is gone.
         let mut cmd = match spec.command.filter(|argv| !argv.is_empty()) {
-            Some(argv) => CommandBuilder::from_argv(argv.into_iter().map(OsString::from).collect()),
+            Some(argv) => super::program::command(argv),
+            None if cfg!(windows) => super::program::command(crate::pwsh::interactive()),
             None => CommandBuilder::new_default_prog(),
         };
         if let Some(cwd) = &spec.cwd {
@@ -371,17 +374,8 @@ impl Pane {
             cmd.env(key, value);
         }
         let (master, pid) = super::pty::open(cmd, pty_size(cols, rows, CELL))?;
-        let pty = match Pty::start(master, pid, Vec::new(), false, id, generation, events) {
-            Ok(pty) => pty,
-            Err(err) => {
-                if let Some(pid) = pid.and_then(|p| libc::pid_t::try_from(p).ok()) {
-                    // SAFETY: a signal to the child just started, not yet
-                    // reaped.
-                    unsafe { libc::kill(pid, libc::SIGHUP) };
-                }
-                return Err(err).context("starting the pane's threads");
-            }
-        };
+        let pty = Pty::spawned(master, pid, id, generation, events)
+            .context("starting the pane's threads")?;
 
         Ok(Pane::around(
             id,
@@ -482,9 +476,11 @@ impl Pane {
         // answers meanwhile waits with the input.
         let _ = self.flush_sync();
         let other_keys = self.other_keys.as_ref().map_or(0, ModifyOtherKeys::level);
+        let (fd, fd_input) = self.pty.fds();
         HandedPane {
             id: self.id,
-            fd: self.pty.fd(),
+            fd,
+            fd_input,
             pid: self.pty.pid(),
             cols: self.cols,
             rows: self.rows,
@@ -493,11 +489,6 @@ impl Pane {
             screen: super::replay::replay(&mut self.term, &self.title, other_keys),
             tail: super::replay::unfinished(&self.recent).to_vec(),
         }
-    }
-
-    /// The terminal's master, by descriptor.
-    pub fn fd(&self) -> std::os::fd::RawFd {
-        self.pty.fd()
     }
 
     /// Tells the program its size again, as after a handover: the terminal
@@ -1588,6 +1579,7 @@ fn default_color(index: usize) -> Rgb {
 mod tests {
     use super::*;
     use std::time::Duration;
+    use switchboard_sys::RealPath as _;
     use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
     fn assert_send<T: Send>() {}
@@ -1623,7 +1615,7 @@ mod tests {
                 .unwrap_or(0)
         ));
         std::fs::create_dir_all(&dir).expect("scratch dir");
-        dir.canonicalize().expect("canonical scratch dir")
+        dir.real_path().expect("canonical scratch dir")
     }
 
     fn start(command: Option<&[&str]>, cols: u16, rows: u16, env: &[(&str, &str)]) -> Running {
@@ -1718,6 +1710,7 @@ mod tests {
             .to_string()
     }
 
+    #[cfg(unix)]
     #[test]
     fn output_and_a_title_reach_the_screen_and_the_server() {
         let mut run = start(
@@ -1736,6 +1729,7 @@ mod tests {
         assert_eq!(run.pane.exited(), Some(Some(0)));
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_exit_code_and_a_signal() {
         let mut run = start(Some(&["/bin/sh", "-c", "exit 3"]), 20, 5, &[]);
@@ -1759,6 +1753,7 @@ mod tests {
         assert_eq!(run.until_exit(), Some(0));
     }
 
+    #[cfg(unix)]
     #[test]
     fn color_size_clipboard_and_attribute_queries_are_answered() {
         // The terminal echoes what is written to the program, so its
@@ -1809,6 +1804,7 @@ mod tests {
         assert_eq!(run.pane.title(), "");
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_resize_reaches_the_program() {
         let mut run = start(
@@ -1828,6 +1824,7 @@ mod tests {
         assert_eq!(run.pane.size(), (2, 1));
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_environment_and_directory() {
         let dir = scratch("cwd");
@@ -1862,6 +1859,7 @@ mod tests {
         ));
     }
 
+    #[cfg(unix)]
     #[test]
     fn with_no_command_the_login_shell_runs_in_home() {
         let mut run = start(None, 80, 5, &[("SHELL", "/bin/sh")]);
@@ -1873,6 +1871,7 @@ mod tests {
         assert_eq!(run.until_exit(), Some(0));
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_program_in_front_its_directory_and_group() {
         // An interactive shell runs each command in a group of its own and
@@ -2560,6 +2559,7 @@ mod tests {
         assert!(run.pane.sync_deadline().is_none());
     }
 
+    #[cfg(unix)]
     #[test]
     fn writes_after_the_program_ends_fail_rather_than_wait() {
         let mut run = start(Some(&["/bin/sh", "-c", "exit 0"]), 20, 4, &[]);
@@ -2570,6 +2570,7 @@ mod tests {
         run.pane.kill();
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_pane_handed_over_is_taken_up_as_it_was() {
         let mut run = start(

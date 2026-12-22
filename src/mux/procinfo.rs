@@ -105,6 +105,28 @@ pub fn group_of(pid: u32) -> Option<u32> {
     imp::group_of(pid).filter(|&g| g > 0)
 }
 
+/// The process group a process is in, by one call to the kernel, for a
+/// caller on the server's task; `None` for one gone.
+#[cfg(unix)]
+pub fn group_now(pid: u32) -> Option<u32> {
+    let pid = libc::pid_t::try_from(pid).ok().filter(|p| *p > 0)?;
+    // SAFETY: getpgid only reads the kernel's process table; a pid that
+    // isn't there is an error, not undefined.
+    let group = unsafe { libc::getpgid(pid) };
+    u32::try_from(group).ok().filter(|g| *g > 0)
+}
+
+#[cfg(windows)]
+pub fn group_now(pid: u32) -> Option<u32> {
+    group_of(pid)
+}
+
+/// The program in front in the terminal whose own program is `root`.
+#[cfg(windows)]
+pub fn front_of(root: u32) -> u32 {
+    imp::front_of(root)
+}
+
 /// When a process started: what tells a process from an earlier one that
 /// had its pid, since the kernel hands an ended process's pid out again.
 pub fn started_at(pid: u32) -> Option<std::time::SystemTime> {
@@ -273,7 +295,7 @@ fn parse_stat(stat: &str) -> Option<(u32, u32)> {
 /// tmux cut that off too, so a tab named from it keeps its name.
 #[cfg(any(test, target_os = "linux"))]
 fn strip_deleted(path: PathBuf) -> PathBuf {
-    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+    use switchboard_sys::ffi::{OsStrExt, OsStringExt};
     const SUFFIX: &[u8] = b" (deleted)";
     let bytes = path.as_os_str().as_bytes();
     if bytes.len() > SUFFIX.len() && bytes.ends_with(SUFFIX) {
@@ -447,9 +469,9 @@ mod imp {
 mod imp {
     use std::ffi::{CStr, OsStr, c_int, c_void};
     use std::mem::{size_of, size_of_val};
-    use std::os::unix::ffi::OsStrExt;
     use std::path::{Path, PathBuf};
     use std::ptr;
+    use switchboard_sys::ffi::OsStrExt;
 
     /// `proc_listpids`'s filters, from `sys/proc_info.h` (the libc crate
     /// doesn't carry them).
@@ -782,39 +804,10 @@ mod imp {
     }
 }
 
-/// Elsewhere there is nothing to read; the pane's own program stands in.
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
-mod imp {
-    use std::path::PathBuf;
-
-    pub fn cwd_of(_pid: u32) -> Option<PathBuf> {
-        None
-    }
-    pub fn command_of(_pid: u32) -> Option<String> {
-        None
-    }
-    pub fn args_of(_pid: u32) -> Option<Vec<String>> {
-        None
-    }
-    pub fn group_members(_pgid: u32) -> Vec<u32> {
-        Vec::new()
-    }
-    pub fn children_of(_pid: u32) -> Vec<u32> {
-        Vec::new()
-    }
-    pub fn group_of(_pid: u32) -> Option<u32> {
-        None
-    }
-    pub fn started_at(_pid: u32) -> Option<std::time::SystemTime> {
-        None
-    }
-    pub fn all_usage() -> Vec<super::ProcUsage> {
-        Vec::new()
-    }
-    pub fn system() -> Option<super::System> {
-        None
-    }
-}
+/// Windows, from its list of processes and each one's own memory.
+#[cfg(windows)]
+#[path = "procinfo_windows.rs"]
+mod imp;
 
 #[cfg(test)]
 mod tests {
@@ -948,9 +941,10 @@ mod tests {
     #[cfg(target_os = "linux")]
     mod live {
         use super::super::*;
-        use std::os::unix::process::CommandExt;
         use std::process::{Child, Command, Stdio};
         use std::time::{Duration, Instant};
+        use switchboard_sys::RealPath as _;
+        use switchboard_sys::process::CommandExt;
 
         fn scratch(name: &str) -> PathBuf {
             let dir = std::env::temp_dir().join(format!(
@@ -962,7 +956,7 @@ mod tests {
                     .unwrap_or(0)
             ));
             std::fs::create_dir_all(&dir).expect("scratch dir");
-            dir.canonicalize().expect("canonical scratch dir")
+            dir.real_path().expect("canonical scratch dir")
         }
 
         /// Ends the process (and its group, when it leads one) however the
@@ -1063,8 +1057,7 @@ mod tests {
                 .find(|p| p.pid == std::process::id())
                 .expect("this test's own process");
             assert!(me.memory > 0, "{me:?}");
-            // SAFETY: getppid only reads the test's own parent.
-            assert_eq!(me.ppid, unsafe { libc::getppid() } as u32);
+            assert_eq!(me.ppid, switchboard_sys::process::parent().unwrap());
         }
     }
 }

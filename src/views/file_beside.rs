@@ -17,6 +17,7 @@
 use std::path::Path;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, SystemTime};
+use switchboard_sys::RealPath as _;
 
 use super::pager::Content;
 use crate::mux::part::Ctx;
@@ -99,7 +100,7 @@ impl Server {
         }
         // Its real path, so the same file named another way is still the
         // view already open.
-        let file = file.canonicalize().unwrap_or(file);
+        let file = file.real_path().unwrap_or(file);
         let file = file.to_string_lossy().into_owned();
         // Claude may run this in a tab behind the one you are typing in: the
         // view opens and the keys stay with Claude's pane without bringing

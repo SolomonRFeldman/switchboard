@@ -56,6 +56,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use switchboard_sys::RealPath as _;
 
 use super::line::Summary;
 use super::mode::{Mode, Sources, note_title};
@@ -543,9 +544,9 @@ impl Keep {
         }
         if self.find && !self.note_id.is_empty() {
             kept.looked = true;
-            let root = notes.canonicalize().unwrap_or_else(|_| notes.to_path_buf());
+            let root = notes.real_path().unwrap_or_else(|_| notes.to_path_buf());
             kept.found = id::find_by_id(&self.note_id, notes)
-                .and_then(|f| Some(f.strip_prefix(&root).ok()?.to_string_lossy().into_owned()));
+                .and_then(|f| Some(crate::util::slashed(f.strip_prefix(&root).ok()?)));
             if kept.found.is_none()
                 && let Some(file) = file.filter(|f| f.is_file() && id::of_file(f).is_none())
             {
@@ -2417,7 +2418,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("sb-autopilot-keep-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("Projects")).unwrap();
-        let notes = dir.canonicalize().unwrap();
+        let notes = dir.real_path().unwrap();
         let line = id::line(ID);
         std::fs::write(
             notes.join("Projects/Renamed.md"),

@@ -537,7 +537,7 @@ pub fn clone_tree(from: &std::path::Path, to: &std::path::Path) -> std::io::Resu
 /// `FICLONE`, stopping at the first that can't be.
 fn clone_each(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
     use std::os::fd::AsRawFd;
-    use std::os::unix::fs::PermissionsExt;
+    use switchboard_sys::fs::PermissionsExt;
     if !to.exists() {
         std::fs::create_dir(to)?;
     }
@@ -549,7 +549,7 @@ fn clone_each(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<(
         if kind.is_dir() {
             clone_each(&src, &dst)?;
         } else if kind.is_symlink() {
-            std::os::unix::fs::symlink(std::fs::read_link(&src)?, &dst)?;
+            switchboard_sys::fs::symlink(std::fs::read_link(&src)?, &dst)?;
         } else if kind.is_file() {
             let input = std::fs::File::open(&src)?;
             let mode = input.metadata()?.permissions().mode();

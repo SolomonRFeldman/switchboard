@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Result, anyhow};
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
+use switchboard_sys::{aio, net};
 use tokio::io::AsyncWriteExt;
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::Instant as TokioInstant;
@@ -172,7 +173,7 @@ pub enum Event {
 #[derive(Debug)]
 pub enum Answer {
     Reply(Reply),
-    Keep(oneshot::Sender<tokio::net::UnixStream>),
+    Keep(oneshot::Sender<aio::UnixStream>),
 }
 
 /// A command's answer: its exit code, what it printed and what it said went wrong.
@@ -670,7 +671,7 @@ async fn run(handover: Option<Result<super::upgrade::Handover>>) -> Result<()> {
     let (pane_tx, mut pane_rx) = mpsc::unbounded_channel::<PaneEvent>();
     let busy = Arc::new(AtomicUsize::new(0));
     let mut acceptor = Acceptor::start(listener, tx.clone(), busy.clone());
-    spawn_signals(tx.clone());
+    super::signals::quit_on_one(tx.clone());
     let ticker = tx.clone();
     tokio::spawn(async move {
         let mut every = tokio::time::interval(TICK);
@@ -814,23 +815,6 @@ async fn run(handover: Option<Result<super::upgrade::Handover>>) -> Result<()> {
     Ok(())
 }
 
-fn spawn_signals(tx: mpsc::UnboundedSender<Event>) {
-    use tokio::signal::unix::{SignalKind, signal};
-    for kind in [
-        SignalKind::terminate(),
-        SignalKind::interrupt(),
-        SignalKind::hangup(),
-    ] {
-        let tx = tx.clone();
-        if let Ok(mut s) = signal(kind) {
-            tokio::spawn(async move {
-                s.recv().await;
-                let _ = tx.send(Event::Quit);
-            });
-        }
-    }
-}
-
 static NEXT_CLIENT: AtomicU32 = AtomicU32::new(1);
 
 /// What the server's loop lends the handover (src/mux/upgrade.rs): its
@@ -848,14 +832,14 @@ pub(super) struct Loop<'a> {
 /// made meanwhile waits in the socket's queue for whoever takes it next.
 pub(super) struct Acceptor {
     stop: Option<oneshot::Sender<()>>,
-    task: Option<tokio::task::JoinHandle<tokio::net::UnixListener>>,
+    task: Option<tokio::task::JoinHandle<aio::UnixListener>>,
     tx: mpsc::UnboundedSender<Event>,
     busy: Arc<AtomicUsize>,
 }
 
 impl Acceptor {
     fn start(
-        listener: tokio::net::UnixListener,
+        listener: aio::UnixListener,
         tx: mpsc::UnboundedSender<Event>,
         busy: Arc<AtomicUsize>,
     ) -> Acceptor {
@@ -869,7 +853,7 @@ impl Acceptor {
         acceptor
     }
 
-    fn run(&mut self, listener: tokio::net::UnixListener) {
+    fn run(&mut self, listener: aio::UnixListener) {
         let (stop, stopped) = oneshot::channel();
         self.stop = Some(stop);
         self.task = Some(tokio::spawn(accept(
@@ -881,7 +865,7 @@ impl Acceptor {
     }
 
     /// Stops taking connections, giving the socket back.
-    pub(super) async fn stop(&mut self) -> Option<std::os::unix::net::UnixListener> {
+    pub(super) async fn stop(&mut self) -> Option<net::UnixListener> {
         if let Some(stop) = self.stop.take() {
             let _ = stop.send(());
         }
@@ -891,11 +875,11 @@ impl Acceptor {
 
     /// Takes connections again, on the socket given back (after a handover
     /// that didn't happen).
-    pub(super) fn restart(&mut self, listener: Option<std::os::unix::net::UnixListener>) {
+    pub(super) fn restart(&mut self, listener: Option<net::UnixListener>) {
         let Some(listener) = listener else {
             return;
         };
-        match tokio::net::UnixListener::from_std(listener) {
+        match aio::UnixListener::from_std(listener) {
             Ok(listener) => self.run(listener),
             Err(e) => eprintln!("switchboard server: listening again: {e}"),
         }
@@ -920,11 +904,11 @@ impl Drop for Busy {
 }
 
 async fn accept(
-    listener: tokio::net::UnixListener,
+    listener: aio::UnixListener,
     tx: mpsc::UnboundedSender<Event>,
     busy: Arc<AtomicUsize>,
     mut stopped: oneshot::Receiver<()>,
-) -> tokio::net::UnixListener {
+) -> aio::UnixListener {
     loop {
         tokio::select! {
             biased;
@@ -943,7 +927,7 @@ async fn accept(
     }
 }
 
-async fn connection(stream: tokio::net::UnixStream, tx: mpsc::UnboundedSender<Event>, busy: Busy) {
+async fn connection(stream: aio::UnixStream, tx: mpsc::UnboundedSender<Event>, busy: Busy) {
     let (mut r, mut w) = stream.into_split();
     // A hooks module's request is HTTP (src/agent/http.rs), told from a
     // frame by its first byte, a frame's tag.
@@ -1073,7 +1057,7 @@ pub enum Hold {
 /// An attached terminal's connection, given back by its task.
 #[derive(Debug)]
 pub struct Held {
-    pub stream: std::os::unix::net::UnixStream,
+    pub stream: net::UnixStream,
     /// Bytes read of a frame not yet whole.
     pub input: Vec<u8>,
     /// Bytes of frames not yet written.
@@ -1096,7 +1080,7 @@ const OUTPUT_HELD: usize = 1 << 20;
 /// (`Hold`), and taken up there again with them (`input`, `output`).
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn serve_client(
-    stream: tokio::net::UnixStream,
+    stream: aio::UnixStream,
     id: ClientId,
     tx: mpsc::UnboundedSender<Event>,
     mut out: mpsc::UnboundedReceiver<ServerMsg>,
@@ -1243,7 +1227,7 @@ pub(super) async fn serve_client(
                             if *at == 0 {
                                 written_up = true;
                                 output.clear();
-                                shut_write(&stream);
+                                aio::shut_write(&stream);
                             }
                         }
                     }
@@ -1259,14 +1243,7 @@ pub(super) async fn serve_client(
             else => break,
         }
     }
-    shut_write(&stream);
-}
-
-/// Says to the peer that nothing more will be written.
-fn shut_write(stream: &tokio::net::UnixStream) {
-    use std::os::fd::AsRawFd;
-    // SAFETY: shuts the writing half of a socket held here.
-    unsafe { libc::shutdown(stream.as_raw_fd(), libc::SHUT_WR) };
+    aio::shut_write(&stream);
 }
 
 // ── The state ───────────────────────────────────────────────────────────────
@@ -2704,7 +2681,7 @@ impl Server {
     pub(super) fn adopt_client(
         &mut self,
         id: ClientId,
-        stream: std::os::unix::net::UnixStream,
+        stream: net::UnixStream,
         session: &str,
         cols: u16,
         rows: u16,
@@ -2723,7 +2700,7 @@ impl Server {
                 .ok_or_else(|| anyhow!("no session is left to show it"))?
         };
         stream.set_nonblocking(true)?;
-        let stream = tokio::net::UnixStream::from_std(stream)?;
+        let stream = aio::UnixStream::from_std(stream)?;
         let (otx, orx) = mpsc::unbounded_channel::<ServerMsg>();
         let (htx, hrx) = mpsc::unbounded_channel::<Hold>();
         let backlog = Arc::new(super::frames::Backlog::default());
@@ -2805,7 +2782,7 @@ impl Server {
         let stream = match held
             .stream
             .set_nonblocking(true)
-            .and_then(|()| tokio::net::UnixStream::from_std(held.stream))
+            .and_then(|()| aio::UnixStream::from_std(held.stream))
         {
             Ok(stream) => stream,
             Err(e) => {

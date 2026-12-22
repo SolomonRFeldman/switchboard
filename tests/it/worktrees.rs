@@ -7,6 +7,7 @@
 //! worktree-from-pr.test.js and the worktree-from-note tests.
 
 use crate::common;
+use switchboard_sys::RealPath as _;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -2608,7 +2609,7 @@ fn an_items_target_is_the_default_branch_alone() {
     let repos = w.path(".config/switchboard/repos.json");
     std::fs::create_dir_all(repos.parent().unwrap()).unwrap();
     let landing = |way: &str| {
-        let key = repo.canonicalize().unwrap().join(".git");
+        let key = repo.real_path().unwrap().join(".git");
         std::fs::write(
             &repos,
             json!({ key.to_str().unwrap(): { "lands": way } }).to_string(),
@@ -3120,8 +3121,8 @@ fn wt_issue_continues_its_open_pr_of_yours_and_cuts_a_new_branch_otherwise() {
         );
         if case == "held" {
             assert_eq!(
-                std::fs::canonicalize(&worktree).unwrap(),
-                std::fs::canonicalize(&held).unwrap()
+                switchboard_sys::canonicalize(&worktree).unwrap(),
+                switchboard_sys::canonicalize(&held).unwrap()
             );
         }
         if continues {

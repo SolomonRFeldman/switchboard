@@ -27,6 +27,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
+use switchboard_sys::RealPath as _;
 
 use regex::Regex;
 
@@ -43,9 +44,9 @@ const MAX_VALUE: usize = 150;
 /// as where the home is reached through a link.
 pub fn short(home: &Path, path: &Path) -> String {
     let under = |home: &Path| {
-        let home = home.to_string_lossy();
-        let text = path.to_string_lossy();
-        match text.strip_prefix(home.as_ref()) {
+        let home = crate::util::slashed(home);
+        let text = crate::util::slashed(path);
+        match text.strip_prefix(&home) {
             Some(rest)
                 if !home.is_empty()
                     && home != "/"
@@ -57,15 +58,15 @@ pub fn short(home: &Path, path: &Path) -> String {
         }
     };
     under(home)
-        .or_else(|| under(&home.canonicalize().ok()?))
+        .or_else(|| under(&home.real_path().ok()?))
         .unwrap_or_else(|| path.to_string_lossy().into_owned())
 }
 
 /// A path as typed (`~`, `~/...` or absolute), under `home`.
 fn expand(home: &Path, spec: &str) -> PathBuf {
     match spec.strip_prefix('~') {
-        Some(rest) if rest.is_empty() || rest.starts_with('/') => {
-            home.join(rest.trim_start_matches('/'))
+        Some(rest) if rest.is_empty() || rest.starts_with(std::path::is_separator) => {
+            home.join(rest.trim_start_matches(std::path::is_separator))
         }
         _ => PathBuf::from(spec),
     }
@@ -236,7 +237,7 @@ fn describe(home: &Path, place: &Place) -> String {
 /// typed, or a name among `places`, as the relay's `new <place>:` takes it.
 pub fn resolve_place(known: &Known, spec: &str) -> Result<(PathBuf, String), String> {
     let home = &known.home;
-    if spec.starts_with('~') || spec.starts_with('/') {
+    if spec.starts_with('~') || Path::new(spec).is_absolute() {
         // Its `.` and `..` worked out, but a link in it kept as typed, as
         // `path.resolve` did: the reply names, and the tab starts in, the
         // path you gave.
@@ -454,6 +455,9 @@ pub fn typeable(text: &str) -> String {
 pub fn shell_quote(text: &str) -> String {
     static BREAK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s*\n\s*").expect("a regex"));
     let one_line = BREAK.replace_all(&typeable(text), " ").replace('\t', " ");
+    if cfg!(windows) {
+        return crate::pwsh::typed(&one_line);
+    }
     format!("'{}'", one_line.replace('\'', r"'\''"))
 }
 
@@ -484,7 +488,7 @@ mod tests {
             util::now_ms()
         ));
         std::fs::create_dir_all(&dir).unwrap();
-        dir.canonicalize().unwrap()
+        dir.real_path().unwrap()
     }
 
     fn repo(dir: &Path) {
@@ -503,6 +507,7 @@ mod tests {
         assert_eq!(expand(home, "/x"), PathBuf::from("/x"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_prompt_is_quoted_on_one_line_without_control_characters() {
         assert_eq!(

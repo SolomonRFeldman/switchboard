@@ -11,6 +11,7 @@
 //! pane's shell.
 
 use crate::common;
+use switchboard_sys::RealPath as _;
 
 use std::io::Write;
 use std::path::Path;
@@ -906,11 +907,11 @@ fn git(dir: &Path, args: &[&str]) {
 /// The first tab's pane in `dir`, once its shell has gone there.
 fn cd(server: &TestServer, client: &mut TestClient, dir: &Path) {
     client.type_text(&format!("cd '{}'\r", dir.display()));
-    let want = dir.canonicalize().unwrap();
+    let want = dir.real_path().unwrap();
     wait_list(server, "the shell to cd", |l| {
         tabs(l)[0]["panes"][0]["cwd"]
             .as_str()
-            .and_then(|d| Path::new(d).canonicalize().ok())
+            .and_then(|d| Path::new(d).real_path().ok())
             .is_some_and(|d| d == want)
     });
 }
@@ -1015,8 +1016,8 @@ fn the_sidebar_filtered_to_one_repository_folds_the_others_under_other_repos() {
         git(dir, &["init", "-q"]);
         git(dir, &["commit", "-q", "--allow-empty", "-m", "start"]);
     }
-    let alpha = alpha.canonicalize().unwrap();
-    let beta = beta.canonicalize().unwrap();
+    let alpha = alpha.real_path().unwrap();
+    let beta = beta.real_path().unwrap();
     let mut client = server.attach(120, 30);
     client.wait_text("$");
     cd(&server, &mut client, &alpha);
@@ -1154,8 +1155,8 @@ fn a_reminder_come_due_shows_through_the_repository_filter() {
         git(dir, &["init", "-q"]);
         git(dir, &["commit", "-q", "--allow-empty", "-m", "start"]);
     }
-    let alpha = alpha.canonicalize().unwrap();
-    let beta = beta.canonicalize().unwrap();
+    let alpha = alpha.real_path().unwrap();
+    let beta = beta.real_path().unwrap();
     let mut client = server.attach(120, 30);
     client.wait_text("$");
     cd(&server, &mut client, &alpha);
@@ -1269,7 +1270,7 @@ fn m_shift_r_filters_the_sidebar_to_a_repository() {
         git(dir, &["init", "-q"]);
         git(dir, &["commit", "-q", "--allow-empty", "-m", "start"]);
     }
-    let beta = beta.canonicalize().unwrap();
+    let beta = beta.real_path().unwrap();
     let mut client = server.attach(120, 30);
     client.wait_text("$");
     server.ok(&["new-tab", "-d", "-c", &beta.to_string_lossy(), "-n", "bee"]);
@@ -1330,7 +1331,7 @@ fn the_repository_filters_list_leads_with_the_repositories_filtered_to_last() {
             std::fs::create_dir_all(&dir).unwrap();
             git(&dir, &["init", "-q"]);
             git(&dir, &["commit", "-q", "--allow-empty", "-m", "start"]);
-            dir.canonicalize().unwrap()
+            dir.real_path().unwrap()
         })
         .collect();
     let (alpha, beta, gamma) = (&repos[0], &repos[1], &repos[2]);

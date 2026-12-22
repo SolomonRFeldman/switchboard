@@ -33,7 +33,6 @@
 //! by then. A check takes no lock.
 
 use std::fs::{self, OpenOptions};
-use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -150,9 +149,7 @@ fn lock(file: &Path, wait: Duration) -> Result<fs::File> {
         .with_context(|| format!("can't open {}", home_tilde(file)))?;
     let started = Instant::now();
     loop {
-        // SAFETY: flock on a descriptor this function owns.
-        let r = unsafe { libc::flock(handle.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-        if r == 0 {
+        if handle.try_lock().is_ok() {
             return Ok(handle);
         }
         if started.elapsed() >= wait {
@@ -480,7 +477,7 @@ fn now(r: &mut Report, pulled: bool) -> Result<()> {
         let path = config("path");
         if !path.is_empty() {
             Some(match path.strip_prefix('~') {
-                Some(rest) if rest.is_empty() || rest.starts_with('/') => {
+                Some(rest) if rest.is_empty() || rest.starts_with(std::path::is_separator) => {
                     paths::home().join(rest.trim_start_matches('/'))
                 }
                 _ => PathBuf::from(path),
